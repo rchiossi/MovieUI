@@ -38,6 +38,13 @@ How it is built, checked against the wow-ui-source "forever" branch (1.60.1 / ga
    "Leave alone" triggers the setting's value-changed path, which calls SettingsInbound.RepairDisplay, so the
    row disappears at once; changes from elsewhere call it too while the panel is open.
 
+"Health and mana bars" section (Overhead.lua), same source:
+ * Checkbox: Settings.RegisterProxySetting with a boolean, shown with Settings.CreateCheckboxInitializer(setting,
+   options, tooltip) (it asserts the variable type is "boolean"). Slider: a number proxy setting shown with
+   Settings.CreateSliderInitializer(setting, options, tooltip), options from Settings.CreateSliderOptions(min, max,
+   step) with options:SetLabelFormatter(MinimalSliderWithSteppersMixin.Label.Right, fn) for the value text.
+   slider:SetParentInitializer(checkbox, predicate) greys the slider out while the checkbox is off.
+
 To add more controls later, add another AddSection(function(category, layout) ... end) below. Each
 builder returns how many elements it added; the page is registered only if something was added.
 If any part of the Settings API is missing, nothing is registered and nothing errors.
@@ -75,6 +82,130 @@ AddSection(function(_, layout)
 					initializer:AddSearchTags(GetBindingName(action))
 				end
 				layout:AddInitializer(initializer)
+				added = added + 1
+			end
+		end
+	end
+	return added
+end)
+
+-- Health and mana bars above the player and the pet (Overhead.lua): the on/off checkbox and the height
+-- slider. This section comes before "Other addons' frames", because that one appends rows during the session.
+AddSection(function(newCategory, layout)
+	local Overhead = ns.Overhead
+	if not Overhead or type(Settings.RegisterProxySetting) ~= "function"
+		or type(Settings.CreateCheckboxInitializer) ~= "function" then
+		return 0
+	end
+	local varType = Settings.VarType or {}
+	local inSetter = false
+
+	local ok, enabledSetting = pcall(Settings.RegisterProxySetting, newCategory, "MOVIEUI_OVERHEAD_ENABLED",
+		varType.Boolean or "boolean", "Bars above your character and pet", true,
+		function()
+			return Overhead:IsOn()
+		end,
+		function(value)
+			inSetter = true
+			Overhead:SetOn(value)
+			inSetter = false
+		end)
+	if not ok or not enabledSetting then
+		return 0
+	end
+	local okInit, checkbox = pcall(Settings.CreateCheckboxInitializer, enabledSetting, nil,
+		"Shows a health bar and a mana (or rage, energy, focus) bar above your character and above your pet, each only while it is not full."
+		.. "\n\nThe game gives your own character no nameplate, so the spot above your head is estimated from the camera distance. Your pet's bars sit just above yours, unless the option below puts them on the pet.")
+	if not okInit or not checkbox then
+		return 0
+	end
+
+	local added = 0
+	if type(CreateSettingsListSectionHeaderInitializer) == "function" then
+		layout:AddInitializer(CreateSettingsListSectionHeaderInitializer("Health and mana bars",
+			"Bars above your character and your pet, shown only while health or mana is not full."))
+		added = added + 1
+	end
+	if type(checkbox.AddSearchTags) == "function" then
+		checkbox:AddSearchTags("health", "mana", "pet")
+	end
+	layout:AddInitializer(checkbox)
+	added = added + 1
+
+	-- The pet's bars follow the pet: needs the game's friendly nameplates, which Overhead.lua turns on and puts back.
+	local followSetting
+	local okFollow, registered = pcall(Settings.RegisterProxySetting, newCategory, "MOVIEUI_OVERHEAD_FOLLOW_PET",
+		varType.Boolean or "boolean", "Pet's bars follow your pet", false,
+		function()
+			return Overhead:IsFollowPet()
+		end,
+		function(value)
+			inSetter = true
+			Overhead:SetFollowPet(value)
+			inSetter = false
+		end)
+	if okFollow and registered then
+		local okFollowInit, followCheckbox = pcall(Settings.CreateCheckboxInitializer, registered, nil,
+			"Puts your pet's bars on your pet instead of above your own bars."
+			.. "\n\nThis turns on the game's friendly nameplates, the only way to know where your pet is on screen. Other friendly players and their pets get nameplates too, and your pet's nameplate shows its health all the time, so only the mana or focus bar is added under it."
+			.. "\n\nSwitching this off puts the nameplate options back as they were. In combat the change waits until combat ends.")
+		if okFollowInit and followCheckbox then
+			followSetting = registered
+			if type(followCheckbox.SetParentInitializer) == "function" then
+				pcall(followCheckbox.SetParentInitializer, followCheckbox, checkbox, function()
+					return Overhead:IsOn()
+				end)
+			end
+			if type(followCheckbox.AddSearchTags) == "function" then
+				followCheckbox:AddSearchTags("pet", "nameplate")
+			end
+			layout:AddInitializer(followCheckbox)
+			added = added + 1
+		end
+	end
+
+	-- /mui bars changed a setting: let the checkboxes show it.
+	Overhead:SetChangedCallback(function()
+		if inSetter then
+			return
+		end
+		if type(enabledSetting.NotifyUpdate) == "function" then
+			pcall(enabledSetting.NotifyUpdate, enabledSetting)
+		end
+		if followSetting and type(followSetting.NotifyUpdate) == "function" then
+			pcall(followSetting.NotifyUpdate, followSetting)
+		end
+	end)
+
+	-- The slider works in tenths of a yard, so its steps are whole numbers.
+	if type(Settings.CreateSliderInitializer) == "function" and type(Settings.CreateSliderOptions) == "function" then
+		local okSetting, heightSetting = pcall(Settings.RegisterProxySetting, newCategory, "MOVIEUI_OVERHEAD_HEIGHT",
+			varType.Number or "number", "Height above your head", math.floor(Overhead.DEFAULT_HEIGHT * 10 + 0.5),
+			function()
+				return math.floor(Overhead:GetHeight() * 10 + 0.5)
+			end,
+			function(value)
+				Overhead:SetHeight((tonumber(value) or 0) / 10)
+			end)
+		if okSetting and heightSetting then
+			local okSlider, slider = pcall(function()
+				local options = Settings.CreateSliderOptions(Overhead.MIN_HEIGHT * 10, Overhead.MAX_HEIGHT * 10, 1)
+				local labels = MinimalSliderWithSteppersMixin and MinimalSliderWithSteppersMixin.Label
+				if labels and labels.Right and type(options.SetLabelFormatter) == "function" then
+					options:SetLabelFormatter(labels.Right, function(value)
+						return string.format("%.1f", (tonumber(value) or 0) / 10)
+					end)
+				end
+				return Settings.CreateSliderInitializer(heightSetting, options,
+					"Moves your own bars up or down. Raise it if they cover your character (a tall race, a mount), lower it if they float too high.")
+			end)
+			if okSlider and slider then
+				if type(slider.SetParentInitializer) == "function" then
+					pcall(slider.SetParentInitializer, slider, checkbox, function()
+						return Overhead:IsOn()
+					end)
+				end
+				layout:AddInitializer(slider)
 				added = added + 1
 			end
 		end

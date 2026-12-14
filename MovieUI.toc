@@ -13,6 +13,7 @@ Chat.lua
 Objectives.lua
 Nameplates.lua
 SwingTimer.lua
+Overhead.lua
 Frames.lua
 Picker.lua
 Settings.lua
