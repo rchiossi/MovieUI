@@ -1,0 +1,8 @@
+<Bindings>
+	<Binding name="MOVIEUI_TOGGLECHAT" header="MOVIEUI" category="ADDONS">
+		if MovieUI_ToggleChat then MovieUI_ToggleChat() end
+	</Binding>
+	<Binding name="MOVIEUI_TOGGLEOBJECTIVES" category="ADDONS">
+		if MovieUI_ToggleObjectives then MovieUI_ToggleObjectives() end
+	</Binding>
+</Bindings>

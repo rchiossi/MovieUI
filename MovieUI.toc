@@ -1,0 +1,14 @@
+## Interface: 16001
+## Title: Movie UI
+## Notes: Cinematic UI: an empty screen with only the minimap; action bars 1 and 2 fade in only in combat or with a weapon drawn.
+## Version: 1.0.0
+## SavedVariables: MovieUIDB
+## OptionalDeps: Chattynator
+
+Core.lua
+ActionBars.lua
+Hud.lua
+Minimap.lua
+Chat.lua
+Objectives.lua
+Nameplates.lua
