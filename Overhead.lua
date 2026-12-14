@@ -22,7 +22,9 @@ Where the bars go, checked against the wow-ui-source "forever" branch (1.60.1 / 
    Blizzard's plate already draws the pet's health bar, so ours is left out and our power bar goes
    right under Blizzard's bar, with the same anchors as the target overlay of Nameplates.lua (if the
    pet is also the target the two power bars coincide). On a plate without a visible health bar the
-   whole group goes above it. Blizzard's plate itself is not changed.
+   whole group goes above it. Blizzard's plate itself is not changed. With minimal nameplates on
+   (Plates.lua) the visible health bar on the plate is Movie UI's own and Blizzard's is invisible: the
+   same is done with that bar, which ns.Plates:GetBar(plate) returns.
  * The "follow the pet" option (ns.db.overhead.followPet, off by default) turns those two CVars on,
    out of combat, and remembers what they were in ns.db.overhead.savedCVars. They are put back when
    the option, the bars or Movie UI is switched off. Plates still come and go by the game's own rules
@@ -498,16 +500,33 @@ local function plateFor(unit)
 	if not ok or type(plate) ~= "table" or isSecret(plate) or forbidden(plate) then
 		return nil
 	end
+	-- Minimal nameplates just let go of this plate: it is going away (see NAME_PLATE_UNIT_REMOVED below).
+	local plates = ns.Plates
+	if plates and type(plates.IsLeaving) == "function" and plates:IsLeaving(plate) then
+		return nil
+	end
 	return plate
 end
 
--- Returns true if the group now sits on the plate. Sets g.onPlateBar when Blizzard's health bar is
--- shown there: then only our power bar is used, right under that bar.
+-- Returns true if the group now sits on the plate. Sets g.onPlateBar when the plate shows a health
+-- bar (Blizzard's, or Movie UI's own with minimal nameplates on): then only our power bar is used,
+-- right under that bar.
 local function anchorToPlate(g, plate)
-	local container = field(field(plate, "UnitFrame"), "HealthBarsContainer")
-	local bar = field(container, "healthBar")
+	local bar, barShown
+	local plates = ns.Plates
+	if plates and type(plates.GetBar) == "function" then
+		local ours, _, _, drawsHealth = plates:GetBar(plate)
+		if ours then
+			bar, barShown = ours, drawsHealth
+		end
+	end
+	if not bar then
+		local container = field(field(plate, "UnitFrame"), "HealthBarsContainer")
+		bar = field(container, "healthBar")
+		barShown = type(bar) == "table" and not forbidden(bar) and shown(bar)
+	end
 	if type(bar) == "table" and not forbidden(bar) then
-		if shown(bar) then
+		if barShown then
 			g.power:ClearAllPoints()
 			local ok = pcall(function()
 				g.power:SetPoint("TOPLEFT", bar, "BOTTOMLEFT", 0, -PLATE_POWER_GAP)
@@ -668,6 +687,19 @@ local function registerGlobalEvents()
 			end)
 		end
 	end)
+	-- Minimal nameplates took over or gave back a plate (nil: all of them): the bar to sit on changed
+	-- although the plate did not.
+	local plates = ns.Plates
+	if plates and type(plates.RegisterCallback) == "function" then
+		plates:RegisterCallback(function(plate)
+			if not running then
+				return -- also: the groups do not exist until the bars first run
+			end
+			if plate == nil or plate == playerGroup.plate or plate == petGroup.plate then
+				place(true)
+			end
+		end)
+	end
 	for _, event in ipairs({ "UI_SCALE_CHANGED", "DISPLAY_SIZE_CHANGED" }) do
 		ns:RegisterEvent(event, function()
 			headDirty = true

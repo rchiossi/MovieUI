@@ -11,6 +11,7 @@ Hud.lua
 Minimap.lua
 Chat.lua
 Objectives.lua
+Plates.lua
 Nameplates.lua
 SwingTimer.lua
 Overhead.lua

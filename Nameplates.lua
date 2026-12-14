@@ -14,6 +14,10 @@
 --     "nameplateEnemyPlayerAuraDisplay" has Debuffs (2) set: our debuff row is off in "auto" mode when it is.
 --   * buffs on enemies only when stealable or "important": our buff row shows all HELPFUL auras.
 --   * no power bar.
+-- With minimal nameplates on (Plates.lua) Blizzard's plate is invisible and the health bar on it is Movie UI's own
+-- (ns.Plates:GetBar(plate)): the overlay is parented to that plate frame and anchored to that bar, the health text
+-- goes beside the thin bar, the aura rows go above our name, and the "auto" modes show the health text and the
+-- player's debuffs, since nothing of Blizzard's is visible. With minimal nameplates off nothing here changes.
 -- Secret values (WoW Forever: target health, power and auras are secret in combat): values only ever go into
 -- widget setters (StatusBar, FontString:SetFormattedText, Texture:SetTexture, Cooldown), never into Lua
 -- comparisons or arithmetic, unless issecretvalue says they are plain.
@@ -242,6 +246,8 @@ local debuffRow, buffRow
 local active = false      -- module switched on and supported
 local supported = false
 local currentPlate, currentHost, currentHealthBar, currentRowAnchor
+local currentMinimal = false -- the plate is drawn by Plates.lua: currentHost and currentHealthBar are Movie UI's
+local currentName            -- our name above that bar
 local showHealthText, showDebuffs = false, false
 local lastHasPower = nil  -- last plain answer for the current target
 
@@ -358,7 +364,21 @@ local function targetPlate()
 	if not ok or type(plate) ~= "table" or isSecret(plate) or forbidden(plate) then
 		return nil
 	end
+	-- Minimal nameplates just let go of this plate: it is going away (see refreshSoon).
+	local plates = ns.Plates
+	if plates and type(plates.IsLeaving) == "function" and plates:IsLeaving(plate) then
+		return nil
+	end
 	return plate
+end
+
+-- With minimal nameplates on: Movie UI's own health bar on the plate, its plate frame and its name. Else nil.
+local function minimalBar(plate)
+	local plates = ns.Plates
+	if plate and plates and type(plates.GetBar) == "function" then
+		return plates:GetBar(plate)
+	end
+	return nil
 end
 
 -- Blizzard's health bar on the plate (WoW Forever: UnitFrame.HealthBarsContainer.healthBar), or nil.
@@ -376,6 +396,9 @@ end
 
 -- What our aura rows sit on top of: Blizzard's debuff row when shown, else the name above the bar, else the bar.
 local function findRowAnchor()
+	if currentMinimal then
+		return currentName or currentHealthBar or overlay -- Blizzard's rows and name are invisible
+	end
 	local uf = currentHost ~= currentPlate and currentHost or nil
 	local auras = field(uf, "AurasFrame")
 	local debuffs = field(auras, "DebuffListFrame")
@@ -707,6 +730,7 @@ local function detach()
 	overlay:ClearAllPoints()
 	overlay:SetParent(UIParent)
 	currentPlate, currentHost, currentHealthBar, currentRowAnchor = nil, nil, nil, nil
+	currentMinimal, currentName = false, nil
 end
 
 -- Decides the "auto" settings for the current target.
@@ -717,6 +741,8 @@ local function evaluateSettings()
 		showHealthText = true
 	elseif mode == "never" or mode == false then
 		showHealthText = false
+	elseif currentMinimal then
+		showHealthText = true -- Blizzard's health text is invisible
 	else
 		-- Without a Blizzard health bar there is nothing else showing health: text on.
 		showHealthText = (currentHealthBar == nil) or (blizzardShowsHealthText() ~= true)
@@ -727,6 +753,8 @@ local function evaluateSettings()
 		showDebuffs = true
 	elseif mode == "never" or mode == false then
 		showDebuffs = false
+	elseif currentMinimal then
+		showDebuffs = true -- Blizzard's debuff row is invisible
 	else
 		local blizzard = blizzardShowsMyDebuffs()
 		if blizzard == nil then
@@ -770,6 +798,14 @@ local function layout()
 	powerBar:SetPoint("TOPLEFT", overlay, "BOTTOMLEFT", 0, -1)
 	powerBar:SetPoint("TOPRIGHT", overlay, "BOTTOMRIGHT", 0, -1)
 	powerBar:SetHeight(tonumber(s.powerBarHeight) or 3)
+
+	healthText:ClearAllPoints()
+	if currentMinimal then
+		-- Our bar is thinner than the text: beside it (the raid target marker is on the other side).
+		healthText:SetPoint("LEFT", overlay, "RIGHT", 4, 0)
+	else
+		healthText:SetPoint("RIGHT", overlay, "RIGHT", -3, 0)
+	end
 	currentRowAnchor = nil
 end
 
@@ -792,8 +828,17 @@ local function attach(plate)
 		return
 	end
 	currentPlate = plate
-	currentHost = unitFrame or plate
-	currentHealthBar = findHealthBar(unitFrame)
+	local ourBar, ourFrame, ourName = minimalBar(plate)
+	if ourBar then
+		-- Blizzard's UnitFrame is invisible (and would hide the overlay with it): sit on our own plate frame.
+		currentMinimal, currentName = true, ourName
+		currentHost = ourFrame or plate
+		currentHealthBar = ourBar
+	else
+		currentMinimal, currentName = false, nil
+		currentHost = unitFrame or plate
+		currentHealthBar = findHealthBar(unitFrame)
+	end
 	local ok = pcall(overlay.SetParent, overlay, currentHost)
 	if not ok then
 		currentHost = plate
@@ -922,6 +967,22 @@ local function registerGlobalEvents()
 			fullUpdate()
 		end
 	end)
+	-- Minimal nameplates took over or gave back a plate (nil: all of them). If it is the target's, the bar
+	-- to sit on changed although the plate did not: attach again.
+	local plates = ns.Plates
+	if plates and type(plates.RegisterCallback) == "function" then
+		plates:RegisterCallback(function(plate)
+			if not active then
+				return
+			end
+			if plate == nil or plate == currentPlate
+				or (currentMinimal and minimalBar(currentPlate) ~= currentHealthBar)
+				or plate == targetPlate() then
+				detach()
+				refresh(false)
+			end
+		end)
+	end
 end
 
 -------------------------------------------------------------------------------

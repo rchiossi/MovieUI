@@ -45,6 +45,8 @@ How it is built, checked against the wow-ui-source "forever" branch (1.60.1 / ga
    step) with options:SetLabelFormatter(MinimalSliderWithSteppersMixin.Label.Right, fn) for the value text.
    slider:SetParentInitializer(checkbox, predicate) greys the slider out while the checkbox is off.
 
+"Nameplates" section (Plates.lua): two checkboxes built the same way, the second a child of the first.
+
 To add more controls later, add another AddSection(function(category, layout) ... end) below. Each
 builder returns how many elements it added; the page is registered only if something was added.
 If any part of the Settings API is missing, nothing is registered and nothing errors.
@@ -210,6 +212,95 @@ AddSection(function(newCategory, layout)
 			end
 		end
 	end
+	return added
+end)
+
+-- Minimal nameplates (Plates.lua): the on/off checkbox and "hide at full health". Also before "Other addons'
+-- frames", for the same reason.
+AddSection(function(newCategory, layout)
+	local Plates = ns.Plates
+	if not Plates or type(Settings.RegisterProxySetting) ~= "function"
+		or type(Settings.CreateCheckboxInitializer) ~= "function" then
+		return 0
+	end
+	local varType = Settings.VarType or {}
+	local inSetter = false
+
+	local ok, enabledSetting = pcall(Settings.RegisterProxySetting, newCategory, "MOVIEUI_PLATES_ENABLED",
+		varType.Boolean or "boolean", "Minimal nameplates", true,
+		function()
+			return Plates:IsOn()
+		end,
+		function(value)
+			inSetter = true
+			Plates:SetOn(value)
+			inSetter = false
+		end)
+	if not ok or not enabledSetting then
+		return 0
+	end
+	local okInit, checkbox = pcall(Settings.CreateCheckboxInitializer, enabledSetting, nil,
+		"Replaces the look of the game's nameplates with a thin health bar and the name above it, like the bars above your character."
+		.. "\n\nYour target's nameplate also shows its level and a faint outline. A cast shows as a thinner bar underneath, and a raid target marker beside the bar."
+		.. "\n\nBuffs, debuffs and elite or quest icons are not shown on these nameplates (your target's buffs and your debuffs on it still are). Clicking a nameplate still targets. Switch this off to get the game's own nameplates back.")
+	if not okInit or not checkbox then
+		return 0
+	end
+
+	local added = 0
+	if type(CreateSettingsListSectionHeaderInitializer) == "function" then
+		layout:AddInitializer(CreateSettingsListSectionHeaderInitializer("Nameplates",
+			"Thin, plain nameplates in the look of the bars above your character."))
+		added = added + 1
+	end
+	if type(checkbox.AddSearchTags) == "function" then
+		checkbox:AddSearchTags("nameplate", "health", "target")
+	end
+	layout:AddInitializer(checkbox)
+	added = added + 1
+
+	local hideFullSetting
+	local okFull, registered = pcall(Settings.RegisterProxySetting, newCategory, "MOVIEUI_PLATES_HIDE_FULL",
+		varType.Boolean or "boolean", "Hide health bars at full health", true,
+		function()
+			return Plates:IsHideFull()
+		end,
+		function(value)
+			inSetter = true
+			Plates:SetHideFull(value)
+			inSetter = false
+		end)
+	if okFull and registered then
+		local okFullInit, fullCheckbox = pcall(Settings.CreateCheckboxInitializer, registered, nil,
+			"A nameplate at full health shows only the name; its health bar appears once it is hurt. Your target's bar always shows."
+			.. "\n\nSwitch this off to show every health bar all the time.")
+		if okFullInit and fullCheckbox then
+			hideFullSetting = registered
+			if type(fullCheckbox.SetParentInitializer) == "function" then
+				pcall(fullCheckbox.SetParentInitializer, fullCheckbox, checkbox, function()
+					return Plates:IsOn()
+				end)
+			end
+			if type(fullCheckbox.AddSearchTags) == "function" then
+				fullCheckbox:AddSearchTags("nameplate", "health")
+			end
+			layout:AddInitializer(fullCheckbox)
+			added = added + 1
+		end
+	end
+
+	-- /mui plates changed a setting: let the checkboxes show it.
+	Plates:SetChangedCallback(function()
+		if inSetter then
+			return
+		end
+		if type(enabledSetting.NotifyUpdate) == "function" then
+			pcall(enabledSetting.NotifyUpdate, enabledSetting)
+		end
+		if hideFullSetting and type(hideFullSetting.NotifyUpdate) == "function" then
+			pcall(hideFullSetting.NotifyUpdate, hideFullSetting)
+		end
+	end)
 	return added
 end)
 

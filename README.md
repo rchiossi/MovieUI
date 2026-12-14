@@ -7,14 +7,15 @@ A cinematic UI addon for World of Warcraft Forever (interface 16001). It keeps t
 - **Out of combat, weapon sheathed:** only the minimap is visible, stripped of its border, buttons and header.
 - **In combat or with a weapon drawn:** action bars 1 and 2 fade in, showing only the skill icons. All other action bars stay hidden.
 - **Always hidden:** player frame, target frame, focus frame, buffs and debuffs, micro menu, bags bar, experience and reputation bars.
-- **Target information on nameplates:** a power bar, health text and buffs are drawn on the target's nameplate.
-- **Health and mana bars overhead:** a health bar and a mana (or rage, energy, focus) bar appear above your character and above your pet, each only while it is not full. The game has no nameplate for your own character, so the spot above your head is estimated from the camera distance; a slider on the settings page moves it up or down. Your pet's bars sit just above yours. The "Pet's bars follow your pet" option (settings page or `/mui bars pet`) puts them on the pet instead: it turns on the game's friendly nameplates, so other friendly players get nameplates too and the pet's own nameplate shows its health all the time, with the mana or focus bar added under it. Switching the option off puts the nameplate options back as they were. Turn the bars off on the settings page or with `/mui bars`.
+- **Minimal nameplates:** the game's nameplates are redrawn in the look of the overhead bars: the name above a thin, flat health bar (red for hostile, yellow for neutral, green for friendly, grey when someone else tapped it), a thinner cast bar with the spell's name underneath while the unit casts, and its raid target marker beside the bar. Your target's nameplate also shows its level next to the name and a faint outline around the bar. A health bar at full health is hidden, leaving only the name, except on your target ("Hide health bars at full health" on the settings page, or `/mui plates full`). Clicking a nameplate still targets. The game's own nameplate is only made invisible, so what it drew besides the bar and the name is not shown: buffs and debuffs on units other than your target, elite, rare, quest and PvP icons, threat colours and glow, and the level badge. Turn the minimal nameplates off on the settings page or with `/mui plates` to get the game's nameplates back.
+- **Target information on nameplates:** a power bar, health text, buffs and your own debuffs are drawn on the target's nameplate.
+- **Health and mana bars overhead:** a health bar and a mana (or rage, energy, focus) bar appear above your character and above your pet, each only while it is not full. The game has no nameplate for your own character, so the spot above your head is estimated from the camera distance; a slider on the settings page moves it up or down. Your pet's bars sit just above yours. The "Pet's bars follow your pet" option (settings page or `/mui bars pet`) puts them on the pet instead: it turns on the game's friendly nameplates, so other friendly players get nameplates too and the pet's own nameplate shows its health, with the mana or focus bar added under it. Switching the option off puts the nameplate options back as they were. Turn the bars off on the settings page or with `/mui bars`.
 - **Chat toggle:** a keybind shows and hides the chat. While it is hidden, opening the chat input reveals it until you finish typing. Chattynator windows are supported.
 - **Objectives toggle:** a keybind shows and hides the objective tracker.
 - **Swing timer:** the game's built-in swing timer fades in and out with the action bars. To leave it alone, type `/run MovieUIDB.swingTimer = false` and then `/reload`.
 - **Other addons' frames:** pick any other addon's frame on screen (for example HunterUtilities or WeaponSwingTimer bars) and choose "Only when active" (it fades in with the action bars) or "Always hidden"; the choices are saved and listed on the settings page, where "Leave alone" gives a frame back to its addon.
 - **On/off switch:** one keybind (or `/mui toggle`) switches the whole cinematic mode off and back on without a `/reload`. Switched off, the game looks and behaves as if Movie UI were not installed; your chat and objectives toggles are kept for when you switch it back on. Switching in combat finishes the protected parts when combat ends.
-- **Settings page:** a Movie UI page on the AddOns tab of the game's Settings window, with the addon's keybindings, the overhead bars switch and the list of managed frames.
+- **Settings page:** a Movie UI page on the AddOns tab of the game's Settings window, with the addon's keybindings, the overhead bars switch, the nameplate options and the list of managed frames.
 
 ## Installation
 
@@ -41,6 +42,8 @@ Set them in Options → Keybindings → AddOns → Movie UI, or on the Movie UI 
 | `/mui chat` | Toggles the chat |
 | `/mui objectives` | Toggles the objective tracker |
 | `/mui hud [key]` | Lists the hidden HUD elements, or switches one (applies after `/reload`) |
+| `/mui plates` | Toggles the minimal nameplates (off: the game's own nameplates) |
+| `/mui plates full` | Toggles whether nameplate health bars are hidden at full health |
 | `/mui nameplates` | Toggles the nameplate target information |
 | `/mui bars` | Toggles the health and mana bars above your character and pet |
 | `/mui bars pet` | Toggles whether the pet's bars follow the pet (turns friendly nameplates on or back) |
