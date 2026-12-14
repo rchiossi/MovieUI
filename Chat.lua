@@ -9,6 +9,9 @@ local ADDON, ns = ...
 --    then locked at alpha 0 (SetAlpha hook + maintenance ticker) with mouse disabled.
 --  * While an edit box is active (Enter or /) the chat is revealed, and hidden again
 --    when it closes. The saved toggle (ns.db.chatShown) is never touched by that.
+--  * Master switch off (M:OnDisable): everything shown and interactive (Blizzard alpha
+--    and mouse state, Chattynator windows, edit boxes we hid), the ticker stopped, and
+--    every hook inert. The saved toggle is not changed; switching on applies it again.
 
 ns.defaults.chatShown = false
 
@@ -16,9 +19,11 @@ local M = {}
 
 local MAX_CHAT_FRAMES = 30
 
-local editing = {}      -- [editBox] = true while active
+local editing = {}      -- [editBox] = true while active (tracked while switched off too)
 local applied = nil     -- last applied visibility (nil = never applied)
 local guard = false
+local ticker
+local installed = false -- hooks, events and the slash command are installed once
 
 ----------------------------------------------------------------------
 -- Visibility rule
@@ -260,7 +265,7 @@ local function Apply(visible, instant)
 end
 
 local function Refresh(instant)
-    if not ns.db then return end
+    if not ns.db or not ns:IsEnabled() then return end
     local want = WantVisible() and true or false
     if want ~= applied then
         Apply(want, instant)
@@ -270,7 +275,7 @@ end
 -- Periodic upkeep: picks up late-created frames, and enforces the hidden state.
 local tickCount = 0
 local function Maintain()
-    if not ns.db then return end
+    if not ns.db or not ns:IsEnabled() then return end
     tickCount = tickCount + 1
 
     -- drop stale edit-box flags
@@ -321,7 +326,12 @@ end
 ----------------------------------------------------------------------
 
 local editHooked = {}
+local ebHidden = {}     -- [editBox] = true while it is hidden by us
+local ebReshown = {}    -- [editBox] = true: we showed it again at switch-off, hide it at switch-on
+local ebGuard = false   -- true while we are the caller of Hide
 
+-- Editing is tracked while switched off too (so the state is right at switch-on), but the
+-- chat is only revealed/hidden while switched on (Refresh checks the switch).
 local function EditBoxActive(eb)
     if not eb then return end
     editing[eb] = true
@@ -334,21 +344,33 @@ local function EditBoxInactive(eb)
     Refresh()
 end
 
+-- An always-visible edit box (classic style, Chattynator "keep visible") must not peek out
+-- while the chat is toggled off.
+local function HideIdleEditBox(eb)
+    if not ns:IsEnabled() or ChatToggledOn() or editing[eb] then return end
+    local okf, focus = pcall(eb.HasFocus, eb)
+    if okf and focus then return end
+    local oks, shown = pcall(eb.IsShown, eb)
+    if oks and not shown then return end
+    ebGuard = true
+    pcall(eb.Hide, eb)
+    ebGuard = false
+    ebHidden[eb] = true
+end
+
 local function HookEditBox(eb)
     if not eb or editHooked[eb] or not eb.HookScript then return end
     editHooked[eb] = true
     pcall(eb.HookScript, eb, "OnEditFocusGained", function(self) EditBoxActive(self) end)
     pcall(eb.HookScript, eb, "OnEditFocusLost", function(self) EditBoxInactive(self) end)
     pcall(eb.HookScript, eb, "OnShow", function(self)
-        -- an always-visible edit box (classic style, Chattynator "keep visible") must not
-        -- peek out while the chat is toggled off
-        if ChatToggledOn() then return end
-        C_Timer.After(0, function()
-            if ChatToggledOn() or editing[self] then return end
-            local okf, focus = pcall(self.HasFocus, self)
-            if okf and focus then return end
-            pcall(self.Hide, self)
-        end)
+        ebHidden[self] = nil -- shown again (by Blizzard, Chattynator or us)
+        if not ns:IsEnabled() or ChatToggledOn() then return end
+        C_Timer.After(0, function() HideIdleEditBox(self) end)
+    end)
+    pcall(eb.HookScript, eb, "OnHide", function(self)
+        -- Hidden by its owner: it wants it hidden, so it is not ours to show again.
+        if not ebGuard then ebHidden[self] = nil end
     end)
 end
 
@@ -365,12 +387,36 @@ end
 
 function MovieUI_ToggleChat()
     if not ns.db then return end
+    if not ns:IsEnabled() then
+        -- The saved toggle is left alone: it applies again when Movie UI is switched on.
+        ns:Print("is switched off, so Toggle Chat does nothing (the chat is always shown). /mui on switches Movie UI back on.")
+        return
+    end
     ns.db.chatShown = not ns.db.chatShown
     Refresh()
 end
 
+-- Called at login and on every switch-on. Hooks, events and the slash command are installed once.
 function M:OnEnable()
     HookEditBoxes()
+
+    if installed then
+        -- Switched back on: forget edit boxes that closed meanwhile, hide the ones we showed at
+        -- switch-off again, and apply the saved toggle.
+        for eb in pairs(editing) do
+            local ok, shown = pcall(eb.IsShown, eb)
+            if ok and not shown then editing[eb] = nil end
+        end
+        for eb in pairs(ebReshown) do
+            ebReshown[eb] = nil
+            HideIdleEditBox(eb)
+        end
+        DiscoverChattynator()
+        Refresh(true)
+        if not ticker then ticker = C_Timer.NewTicker(0.25, Maintain) end
+        return
+    end
+    installed = true
 
     -- activation / deactivation of the edit box (retail 12.x namespace and legacy globals)
     if type(ChatFrameUtil) == "table" then
@@ -391,6 +437,7 @@ function M:OnEnable()
     -- temporary (whisper) windows
     if type(FCF_OpenTemporaryWindow) == "function" then
         hooksecurefunc("FCF_OpenTemporaryWindow", function()
+            -- the edit box hook is harmless while switched off (its handlers check the switch)
             C_Timer.After(0, function() HookEditBoxes(); tickCount = 0; Maintain() end)
         end)
     end
@@ -405,7 +452,22 @@ function M:OnEnable()
 
     DiscoverChattynator()
     Refresh(true)
-    C_Timer.NewTicker(0.25, Maintain)
+    ticker = C_Timer.NewTicker(0.25, Maintain)
+end
+
+-- Master switch off: chat visible and interactive whatever the saved toggle says.
+-- Nothing here is protected, so it all applies at once, in combat too.
+function M:OnDisable()
+    if ticker then
+        ticker:Cancel()
+        ticker = nil
+    end
+    Apply(true, true) -- Blizzard alpha and mouse back, Chattynator windows shown
+    for eb in pairs(ebHidden) do
+        ebHidden[eb] = nil
+        ebReshown[eb] = true
+        pcall(eb.Show, eb)
+    end
 end
 
 ns:RegisterModule("Chat", M)

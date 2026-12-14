@@ -32,6 +32,22 @@ Why this technique, checked against the wow-ui-source "forever" branch (1.60.1 /
    alpha to 0 through ns:FadeTo (always allowed) until PLAYER_REGEN_ENABLED, then reparent it and
    restore the alpha.
 
+Master switch off (M:OnDisable): every frame we moved goes back under the parent it had when we took
+it (Blizzard's last choice), with its strata and frame level, and any combat alpha stopgap is undone.
+Protected frames wait for the end of combat. What Blizzard's code does with a restored frame (forever
+branch, Blizzard_ManagedFrameSystem/Shared/ManagedFrameSystem.lua, Blizzard_EditMode/Shared):
+ * Managed frames (PetFrame, TotemFrame, class bars: PlayerBottomManagedFrameTemplate) dropped out of
+   their container when they went under the hidden parent (OnHide -> RemoveManagedFrame). Once they are
+   visible again their OnShow runs ManagedFrameMixin:OnShow -> AddManagedFrame, which reparents them to
+   the container (or keeps them where Edit Mode put them when not in default position) and lays it out.
+   A frame Blizzard hid meanwhile stays hidden and is added the next time Blizzard shows it.
+ * The other Edit Mode systems kept their anchors, and Edit Mode lays out by IsShown(), which a hidden
+   parent does not change, so they come back in place without a layout refresh.
+ * Limit: Edit Mode computes PetFrame's scale from its parent (UpdatePetFrameScale). If the layout was
+   applied while PetFrame was under the hidden parent and the player frame size is not 100%, the pet
+   frame keeps a slightly wrong scale until Edit Mode applies the layout again (opening and closing
+   Edit Mode, or /reload). We do not call Edit Mode code ourselves.
+
 Settings: ns.db.hide.<key> = true/false. Changes apply after /reload (`/movieui hud`).
 ]]
 
@@ -89,9 +105,11 @@ end
 local hiddenParent
 local hooked = {}      -- [frame] = true once the SetParent hook is installed
 local stopgap = {}     -- [frame] = alpha it had before we zeroed it in combat
+local taken = {}       -- [frame] = { parent, strata, level } it had when we moved it to hiddenParent
 local selfCall = false -- true while we are the caller of SetParent
 local oocQueued = false
 local castBarWarned = false
+local installed = false -- events and hooks are installed once
 
 local function IsEnabled(key)
 	local db = ns.db and ns.db.hide
@@ -128,18 +146,21 @@ local function NeedsReparent(frame)
 	return true
 end
 
-local ReassertAll -- forward
+local Sync -- forward
 
+-- The queued step reads the switch when it runs (Sync), so flipping twice in one fight never
+-- applies a stale state.
 local function QueueOutOfCombat()
 	if oocQueued then return end
 	oocQueued = true
 	ns:RunOutOfCombat(function()
 		oocQueued = false
-		ReassertAll()
+		Sync()
 	end)
 end
 
 local function Reparent(frame)
+	if not ns:IsEnabled() then return end -- e.g. a deferred call that runs after a switch-off
 	if not frame or not frame.GetParent or not NeedsReparent(frame) then return end
 
 	if InCombatLockdown() and IsProtectedFrame(frame) then
@@ -152,18 +173,77 @@ local function Reparent(frame)
 		return
 	end
 
+	-- What to put back when switched off: the parent Blizzard gave it last, and the strata and
+	-- level, because SetParent may change those.
+	local info = {
+		parent = frame:GetParent(),
+		strata = frame.GetFrameStrata and frame:GetFrameStrata() or nil,
+		level = frame.GetFrameLevel and frame:GetFrameLevel() or nil,
+	}
+
 	selfCall = true
 	local ok = pcall(frame.SetParent, frame, hiddenParent)
 	selfCall = false
 
+	if ok then
+		taken[frame] = info
+	end
 	if ok and stopgap[frame] ~= nil then
 		ns:FadeTo(frame, stopgap[frame], 0)
 		stopgap[frame] = nil
 	end
 end
 
+-- Undoes Reparent for one frame. Returns false if it has to wait for the end of combat.
+local function Restore(frame)
+	if stopgap[frame] ~= nil then
+		-- Blizzard moved it out in combat and we only zeroed its alpha: give the alpha back now.
+		ns:FadeTo(frame, stopgap[frame], 0)
+		stopgap[frame] = nil
+	end
+	if frame:GetParent() ~= hiddenParent then
+		taken[frame] = nil -- Blizzard already moved it elsewhere; nothing of ours left to undo
+		return true
+	end
+	if InCombatLockdown() and IsProtectedFrame(frame) then
+		return false
+	end
+
+	local info = taken[frame]
+	-- A managed frame's OnShow (AddManagedFrame) runs inside this call and moves it into its
+	-- container; selfCall keeps our SetParent hook out of it.
+	selfCall = true
+	local ok = pcall(frame.SetParent, frame, (info and info.parent) or UIParent)
+	selfCall = false
+	if ok and info then
+		if info.strata and frame.SetFrameStrata and frame:GetFrameStrata() ~= info.strata then
+			pcall(frame.SetFrameStrata, frame, info.strata)
+		end
+		if info.level and frame.SetFrameLevel and frame:GetFrameLevel() ~= info.level then
+			pcall(frame.SetFrameLevel, frame, info.level)
+		end
+	end
+	taken[frame] = nil
+	return true
+end
+
+local function RestoreAll()
+	local list = {}
+	for frame in pairs(taken) do list[#list + 1] = frame end
+	for frame in pairs(stopgap) do
+		if not taken[frame] then list[#list + 1] = frame end
+	end
+	local waiting = false
+	for i = 1, #list do
+		if not Restore(list[i]) then waiting = true end
+	end
+	if waiting then
+		QueueOutOfCombat()
+	end
+end
+
 local function OnBlizzardSetParent(frame)
-	if selfCall then return end
+	if selfCall or not ns:IsEnabled() then return end
 	if InCombatLockdown() and IsProtectedFrame(frame) then
 		Reparent(frame) -- applies the alpha stopgap now and queues the real fix
 	else
@@ -189,8 +269,8 @@ local function CheckCastBar()
 	end
 end
 
-ReassertAll = function()
-	if not hiddenParent then return end
+local function ReassertAll()
+	if not hiddenParent or not ns:IsEnabled() then return end
 	for _, key in ipairs(KEYS) do
 		if IsEnabled(key) then
 			local frames = {}
@@ -208,8 +288,18 @@ ReassertAll = function()
 	CheckCastBar()
 end
 
+-- Applies whatever the switch says now: hide while on, restore while off.
+Sync = function()
+	if ns:IsEnabled() then
+		ReassertAll()
+	else
+		RestoreAll()
+	end
+end
+
 local function DeferredReassert()
-	Defer(ReassertAll)
+	if not ns:IsEnabled() then return end
+	Defer(ReassertAll) -- ReassertAll checks the switch again when it runs
 end
 
 local function SlashHud(...)
@@ -240,14 +330,20 @@ local function SlashHud(...)
 	ns:Print("Use /movieui hud <element> to switch one. Changes apply after /reload.")
 end
 
+-- Called at login and on every switch-on; events and hooks are installed once.
 function M:OnEnable()
-	hiddenParent = ns.hiddenParent
 	if not hiddenParent then
-		hiddenParent = CreateFrame("Frame", nil, UIParent)
-		hiddenParent:Hide()
+		hiddenParent = ns.hiddenParent
+		if not hiddenParent then
+			hiddenParent = CreateFrame("Frame", nil, UIParent)
+			hiddenParent:Hide()
+		end
 	end
 
 	ReassertAll()
+
+	if installed then return end
+	installed = true
 
 	ns:RegisterEvent("PLAYER_ENTERING_WORLD", DeferredReassert)
 	ns:RegisterEvent("EDIT_MODE_LAYOUTS_UPDATED", DeferredReassert)
@@ -263,6 +359,13 @@ function M:OnEnable()
 	if emm and emm.HookScript then
 		emm:HookScript("OnHide", DeferredReassert) -- leaving Edit Mode re-applies system anchors
 	end
+end
+
+-- Master switch off: every frame back under its own parent. Non-protected frames (and all of them
+-- out of combat) right away; protected ones at the end of combat through Sync.
+function M:OnDisable()
+	if not hiddenParent then return end
+	RestoreAll()
 end
 
 ns:RegisterModule("Hud", M)

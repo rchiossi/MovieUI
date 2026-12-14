@@ -184,7 +184,8 @@ local cvarNoticePrinted = false
 
 local function ensureEnemyPlates()
 	local s = db()
-	if not (s.enabled and s.manageCVars) then
+	-- Queued out of combat by start(): re-check the switch when it runs.
+	if not (s.enabled and s.manageCVars) or not ns:IsEnabled() then
 		return
 	end
 	local current = getCVar("nameplateShowEnemies")
@@ -944,6 +945,8 @@ local function stop()
 	detach()
 end
 
+-- Called at login and on every switch-on. The global events are registered once (they do
+-- nothing while `active` is false); start() is a no-op when already running.
 function M:OnEnable()
 	supported = (C_NamePlate ~= nil and type(C_NamePlate.GetNamePlateForUnit) == "function")
 	if not supported then
@@ -955,13 +958,24 @@ function M:OnEnable()
 	end
 end
 
+-- Master switch off: overlay hidden and detached, unit events unregistered. The module's own
+-- setting (ns.db.nameplates.enabled) is not changed. The nameplateShowEnemies CVar that
+-- ensureEnemyPlates may have turned on at some login is a game setting and is left as it is.
+function M:OnDisable()
+	stop()
+end
+
+-- The module's own on/off (/mui nameplates). While Movie UI is switched off only the setting
+-- changes; it applies at the next switch-on.
 function M:SetEnabled(on)
 	local s = ns.db and ns.db.nameplates
 	if s then
 		s.enabled = on and true or false
 	end
 	if on then
-		start()
+		if ns:IsEnabled() then
+			start()
+		end
 	else
 		stop()
 	end
@@ -974,7 +988,11 @@ ns:RegisterSlash("nameplates", function()
 	end
 	local on = not db().enabled
 	M:SetEnabled(on)
-	ns:Print("target info on the nameplate " .. (on and "on." or "off."))
+	if on and not ns:IsEnabled() then
+		ns:Print("target info on the nameplate on (shown once Movie UI is switched back on).")
+	else
+		ns:Print("target info on the nameplate " .. (on and "on." or "off."))
+	end
 end, "toggle the target's power, health text and buffs on its nameplate")
 
 ns:RegisterModule("Nameplates", M)

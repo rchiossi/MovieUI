@@ -12,3 +12,7 @@ Minimap.lua
 Chat.lua
 Objectives.lua
 Nameplates.lua
+SwingTimer.lua
+Frames.lua
+Picker.lua
+Settings.lua

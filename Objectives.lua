@@ -29,6 +29,10 @@ Click-through (hidden state only):
    the user hides the tracker in combat, click-through starts at PLAYER_REGEN_ENABLED. Until then
    it is alpha only.
  * While Edit Mode is open, the tracker is shown so it can be placed.
+
+Master switch off (M:OnDisable): the tracker is shown and clickable (same path as toggling it on:
+mouse state restored, ticker stopped, alpha 1), and every hook is inert. The saved toggle is not
+changed, so switching on applies it again.
 ]]
 
 local M = {}
@@ -42,9 +46,12 @@ local fadeToken = 0
 local fadingOut = false  -- our own fade-out is running; its SetAlpha steps must not be "corrected"
 local mouseState = {}    -- [frame] = { click, motion, wheel } as it was before we disabled it
 local ticker
+local installed = false  -- events and hooks are installed once
 
+-- Switched off, the tracker is never hidden, so every hook and queued step that checks this
+-- does nothing.
 local function WantHidden()
-	return not (ns.db and ns.db.objectivesShown) and not inEditMode
+	return ns:IsEnabled() and not (ns.db and ns.db.objectivesShown) and not inEditMode
 end
 
 local function IsProtectedFrame(f)
@@ -199,7 +206,9 @@ local function Attach()
 			end)
 		end
 	end
-	Apply(true)
+	if ns:IsEnabled() then
+		Apply(true) -- while switched off the tracker keeps Blizzard's state; the switch-on applies ours
+	end
 	return true
 end
 
@@ -214,12 +223,24 @@ local function SetShown(shown)
 	Apply(false)
 end
 
+local function NoticeSwitchedOff()
+	ns:Print("is switched off, so Toggle Objectives does nothing (the tracker is always shown). /mui on switches Movie UI back on.")
+end
+
 function MovieUI_ToggleObjectives()
 	if not ns.db then return end
+	if not ns:IsEnabled() then
+		NoticeSwitchedOff() -- the saved toggle is left alone
+		return
+	end
 	SetShown(not ns.db.objectivesShown)
 end
 
 local function SlashObjectives(...)
+	if not ns:IsEnabled() then
+		NoticeSwitchedOff()
+		return
+	end
 	local arg
 	for i = 1, select("#", ...) do
 		local v = select(i, ...)
@@ -237,7 +258,19 @@ local function SlashObjectives(...)
 	ns:Print("Objective tracker " .. ((ns.db and ns.db.objectivesShown) and "shown." or "hidden."))
 end
 
+-- Called at login and on every switch-on. Events and hooks are installed once.
 function M:OnEnable()
+	if installed then
+		-- Switched back on: apply the saved toggle (Attach applies it if the tracker loaded since).
+		if tracker then
+			Apply(true)
+		else
+			Attach()
+		end
+		return
+	end
+	installed = true
+
 	if not Attach() then
 		ns:RegisterEvent("ADDON_LOADED", function(_, name)
 			if not tracker and (name == "Blizzard_ObjectiveTracker" or _G.ObjectiveTrackerFrame) then
@@ -247,15 +280,16 @@ function M:OnEnable()
 	end
 
 	-- Edit Mode: show the tracker while editing so it can be placed, then return to the user's state.
+	-- Tracked while switched off too, but nothing is applied then.
 	local emm = _G.EditModeManagerFrame
 	if emm and emm.HookScript then
 		emm:HookScript("OnShow", function()
 			inEditMode = true
-			Apply(true)
+			if ns:IsEnabled() then Apply(true) end
 		end)
 		emm:HookScript("OnHide", function()
 			inEditMode = false
-			Apply(true)
+			if ns:IsEnabled() then Apply(true) end
 		end)
 	end
 
@@ -266,6 +300,14 @@ function M:OnEnable()
 			ApplyClickThrough()
 		end
 	end)
+end
+
+-- Master switch off: WantHidden() is false now, so Apply takes the "shown" path: ticker stopped,
+-- click-through undone (non-protected frames only, so this is safe in combat), alpha 1.
+function M:OnDisable()
+	if tracker then
+		Apply(true)
+	end
 end
 
 ns:RegisterModule("Objectives", M)

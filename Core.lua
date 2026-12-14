@@ -1,12 +1,14 @@
 local ADDON, ns = ...
 
 -- Movie UI core: saved settings, module registry, events, out-of-combat queue,
--- the active/idle state machine, the shared alpha fader and the slash command.
+-- the active/idle state machine, the shared alpha fader, the master on/off
+-- switch and the slash command.
 
 -------------------------------------------------------------------------------
 -- Key binding labels (Bindings.xml is loaded by the client from the addon root)
 -------------------------------------------------------------------------------
 BINDING_HEADER_MOVIEUI = "Movie UI"
+BINDING_NAME_MOVIEUI_TOGGLE = "Toggle Movie UI"
 BINDING_NAME_MOVIEUI_TOGGLECHAT = "Toggle Chat"
 BINDING_NAME_MOVIEUI_TOGGLEOBJECTIVES = "Toggle Objectives"
 
@@ -14,6 +16,7 @@ BINDING_NAME_MOVIEUI_TOGGLEOBJECTIVES = "Toggle Objectives"
 -- Defaults
 -------------------------------------------------------------------------------
 ns.defaults = {
+	enabled = true,     -- master switch: false = Blizzard's default UI, as if Movie UI were not installed
 	fadeDuration = 0.4, -- seconds, default for ns:FadeTo
 	idleDelay = 1.5,    -- seconds the "active" conditions must be gone before going idle
 }
@@ -204,15 +207,46 @@ end
 -- Modules
 -------------------------------------------------------------------------------
 local modules = {} -- { { name = name, module = module }, ... } in registration order
-local modulesEnabled = false
+local started = false  -- true once PLAYER_LOGIN has been handled
+local enabled = true   -- the master switch (ns.db.enabled once the saved variables are loaded)
+local earlyEnabled     -- a switch made before the saved variables loaded, applied by InitDB
+local enabling = false -- true while Core runs the OnEnable calls of a switch-on
+
+function ns:IsEnabled()
+	return enabled
+end
+
+-- OnEnable is called at login (if switched on) and again on every switch-on, so modules
+-- make it re-entrant. Each call is isolated: one failing module never stops the others.
+local function CallEnable()
+	enabling = true
+	for i = 1, #modules do
+		local entry = modules[i]
+		if type(entry.module.OnEnable) == "function" then
+			safecall(entry.module.OnEnable, entry.module)
+		end
+	end
+	enabling = false
+end
+
+-- Reverse registration order, so a module is undone before the ones it was built on.
+local function CallDisable()
+	for i = #modules, 1, -1 do
+		local entry = modules[i]
+		if type(entry.module.OnDisable) == "function" then
+			safecall(entry.module.OnDisable, entry.module)
+		end
+	end
+end
 
 function ns:RegisterModule(name, module)
 	if type(module) ~= "table" then
 		return
 	end
 	modules[#modules + 1] = { name = tostring(name), module = module }
-	if modulesEnabled and type(module.OnEnable) == "function" then
-		-- Registered late (after login): enable right away.
+	if started and enabled and type(module.OnEnable) == "function" then
+		-- Registered late (after login) while switched on: enable right away.
+		-- While switched off it waits for the next switch-on like every other module.
 		safecall(module.OnEnable, module)
 	end
 end
@@ -242,6 +276,11 @@ local function InitDB()
 	end
 	CopyDefaults(ns.defaults, MovieUIDB)
 	ns.db = MovieUIDB
+	if earlyEnabled ~= nil then
+		ns.db.enabled = earlyEnabled
+		earlyEnabled = nil
+	end
+	enabled = ns.db.enabled ~= false
 end
 
 -------------------------------------------------------------------------------
@@ -281,13 +320,15 @@ local function FireState()
 	end
 end
 
+-- While switched off the state is still tracked (ns:IsActive() stays true to the game),
+-- but no callback fires: the modules are not supposed to do anything then.
 local function SetActive(value)
 	value = value and true or false
 	if value == active then
 		return
 	end
 	active = value
-	if stateReady then
+	if stateReady and enabled then
 		FireState()
 	end
 end
@@ -320,7 +361,9 @@ function ns:RegisterStateCallback(fn)
 		return
 	end
 	stateCallbacks[#stateCallbacks + 1] = fn
-	if stateReady then
+	-- During a switch-on Core fires every callback once after all OnEnable calls,
+	-- so a callback registered inside one of them is not fired twice.
+	if stateReady and enabled and not enabling then
 		safecall(fn, active)
 	end
 end
@@ -353,24 +396,24 @@ end)
 -------------------------------------------------------------------------------
 -- Startup
 -------------------------------------------------------------------------------
-local function EnableAll()
-	if modulesEnabled then
+local function Startup()
+	if started then
 		return
 	end
 	InitDB()
-	modulesEnabled = true
+	started = true
 
-	for i = 1, #modules do
-		local entry = modules[i]
-		if type(entry.module.OnEnable) == "function" then
-			safecall(entry.module.OnEnable, entry.module)
-		end
+	if enabled then
+		CallEnable()
 	end
 
 	active = WantActive() and true or false
 	idleSince = nil
 	stateReady = true
-	FireState()
+	if enabled then
+		FireState()
+	end
+	-- The poller runs while switched off too, so ns:IsActive() stays current.
 	pollFrame:Show()
 end
 
@@ -378,14 +421,60 @@ ns:RegisterEvent("ADDON_LOADED", function(_, name)
 	if name == ADDON then
 		InitDB()
 		if IsLoggedIn and IsLoggedIn() then
-			EnableAll()
+			Startup()
 		end
 	end
 end)
 
 ns:RegisterEvent("PLAYER_LOGIN", function()
-	EnableAll()
+	Startup()
 end)
+
+-------------------------------------------------------------------------------
+-- Master switch
+-------------------------------------------------------------------------------
+function ns:SetEnabled(flag)
+	flag = flag and true or false
+	if ns.db then
+		ns.db.enabled = flag
+	else
+		earlyEnabled = flag -- saved variables not loaded yet: InitDB stores it
+	end
+	if flag == enabled then
+		if started then
+			ns:Print(flag and "already on." or "already off.")
+		end
+		return
+	end
+	enabled = flag
+	if not started then
+		return -- login applies it
+	end
+
+	if flag then
+		CallEnable()
+		-- Every module re-applies the current state (kept up to date while switched off).
+		FireState()
+	else
+		CallDisable()
+	end
+
+	-- Printed after the modules ran, so when switching off the chat is already visible again.
+	local msg = flag and "on." or "off. Blizzard's default UI is back."
+	if InCombatLockdown() and #combatQueue > 0 then
+		msg = msg .. " Some frames follow when combat ends."
+	end
+	ns:Print(msg)
+end
+
+function ns:ToggleEnabled()
+	ns:SetEnabled(not enabled)
+end
+
+-- Key binding (Bindings.xml: MOVIEUI_TOGGLE).
+function MovieUI_Toggle()
+	ns:ToggleEnabled()
+end
 
 -------------------------------------------------------------------------------
 -- Slash command: /movieui, /mui
@@ -429,8 +518,21 @@ SlashCmdList["MOVIEUI"] = function(msg)
 	end
 end
 
+ns:RegisterSlash("toggle", function()
+	ns:ToggleEnabled()
+end, "switch Movie UI on or off (Blizzard's default UI while off)")
+
+ns:RegisterSlash("on", function()
+	ns:SetEnabled(true)
+end, "switch Movie UI on")
+
+ns:RegisterSlash("off", function()
+	ns:SetEnabled(false)
+end, "switch Movie UI off (Blizzard's default UI)")
+
 ns:RegisterSlash("status", function()
 	local sheath = GetSheathState and readable(GetSheathState())
+	ns:Print("switched " .. (enabled and "on" or "off"))
 	ns:Print(string.format("active: %s, combat lockdown: %s, sheath state: %s",
 		tostring(active), tostring(InCombatLockdown() and true or false), tostring(sheath)))
 	local names = {}
@@ -438,4 +540,4 @@ ns:RegisterSlash("status", function()
 		names[#names + 1] = modules[i].name
 	end
 	ns:Print("modules: " .. (#names > 0 and table.concat(names, ", ") or "none"))
-end, "show the active/idle state and loaded modules")
+end, "show the switch, the active/idle state and loaded modules")

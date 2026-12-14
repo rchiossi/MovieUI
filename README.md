@@ -10,6 +10,10 @@ A cinematic UI addon for World of Warcraft Forever (interface 16001). It keeps t
 - **Target information on nameplates:** a power bar, health text and buffs are drawn on the target's nameplate.
 - **Chat toggle:** a keybind shows and hides the chat. While it is hidden, opening the chat input reveals it until you finish typing. Chattynator windows are supported.
 - **Objectives toggle:** a keybind shows and hides the objective tracker.
+- **Swing timer:** the game's built-in swing timer fades in and out with the action bars. To leave it alone, type `/run MovieUIDB.swingTimer = false` and then `/reload`.
+- **Other addons' frames:** pick any other addon's frame on screen (for example HunterUtilities or WeaponSwingTimer bars) and choose "Only when active" (it fades in with the action bars) or "Always hidden"; the choices are saved and listed on the settings page, where "Leave alone" gives a frame back to its addon.
+- **On/off switch:** one keybind (or `/mui toggle`) switches the whole cinematic mode off and back on without a `/reload`. Switched off, the game looks and behaves as if Movie UI were not installed; your chat and objectives toggles are kept for when you switch it back on. Switching in combat finishes the protected parts when combat ends.
+- **Settings page:** a Movie UI page on the AddOns tab of the game's Settings window, with the addon's keybindings and the list of managed frames.
 
 ## Installation
 
@@ -17,8 +21,9 @@ Copy this folder into `World of Warcraft\_forever_\Interface\AddOns\` as `MovieU
 
 ## Keybinds
 
-Set them in Options → Keybindings → AddOns → Movie UI:
+Set them in Options → Keybindings → AddOns → Movie UI, or on the Movie UI page (`/mui config`):
 
+- Toggle Movie UI
 - Toggle Chat
 - Toggle Objectives
 
@@ -28,12 +33,18 @@ Set them in Options → Keybindings → AddOns → Movie UI:
 
 | Command | Effect |
 |---|---|
-| `/mui status` | Prints the active state and the raw sheath value |
+| `/mui toggle` | Switches Movie UI off (the default interface) or back on |
+| `/mui on` / `/mui off` | Switches Movie UI on or off |
+| `/mui status` | Prints whether Movie UI is switched on, the active state and the raw sheath value |
+| `/mui config` | Opens the Movie UI page in the game's Settings window |
 | `/mui chat` | Toggles the chat |
 | `/mui objectives` | Toggles the objective tracker |
 | `/mui hud [key]` | Lists the hidden HUD elements, or switches one (applies after `/reload`) |
 | `/mui nameplates` | Toggles the nameplate target information |
 | `/mui count` | Toggles stack and charge counts on action buttons |
+| `/mui pick` | Picks another addon's frame on screen to show only when active, or to hide |
+| `/mui frames` | Lists the managed frames with their behaviour and status |
+| `/mui frame <name> active\|hidden\|leave` | Sets or releases a frame by name (or `Parent.key` path) |
 
 The addon's own messages are printed to chat, which starts hidden.
 

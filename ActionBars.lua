@@ -7,6 +7,12 @@ local ADDON, ns = ...
 --    hidden for good by reparenting it to ns.hiddenParent.
 --  * Override/vehicle bar, possess bar, extra action button and zone ability
 --    are left alone.
+--  * Switched off (master switch, M:OnDisable): bars 1 and 2 back at alpha 1 with
+--    their mouse state, the skin undone, every other bar back under the parent
+--    Blizzard gave it. Undoing the skin only needs the alpha back: Blizzard_ActionBar
+--    never calls SetAlpha on the regions we skin (it shows/hides them with
+--    Show/Hide/SetShown and changes atlases), so their shown state is still
+--    Blizzard's own and no Blizzard update call is needed.
 --
 -- Element names below come from the Blizzard_ActionBar source of the "forever"
 -- branch of Gethe/wow-ui-source (Mainline templates + Camelot overrides).
@@ -38,13 +44,43 @@ local hiddenBars = {}    -- [frame] = true, frames kept under ns.hiddenParent
 local hookedParent = {}  -- [frame] = true, SetParent already hooked
 local forceShow = {}     -- [reason] = true (edit mode, dragging, quick keybind)
 local initialized = false
+local installed = false  -- hooks, events and the state callback are installed once
+local barKnown = {}      -- [bar] = true once collected
+local regionAlpha = {}   -- [region] = alpha it had before the skin changed it
+local arrowMouse = {}    -- [page arrow] = mouse state before we disabled it
+local origParent = {}    -- [hidden bar] = { parent, strata, level } Blizzard gave it
 
 -------------------------------------------------------------------------------
 -- Helpers
 -------------------------------------------------------------------------------
+-- A secret cannot be tested, so treat it as unknown (nil).
+local function readable(v)
+	if v ~= nil and issecretvalue and issecretvalue(v) then
+		return nil
+	end
+	return v
+end
+
+-- Remembers the region's own alpha the first time the skin changes it.
+local function RecordAlpha(region)
+	if regionAlpha[region] == nil then
+		regionAlpha[region] = (region.GetAlpha and readable(region:GetAlpha())) or 1
+	end
+end
+
 local function HideRegion(region)
 	if region and region.SetAlpha then
+		RecordAlpha(region)
 		region:SetAlpha(0)
+	end
+end
+
+-- Puts back every alpha the skin changed. Clearing the records means the next
+-- switch-on records Blizzard's values afresh.
+local function Unskin()
+	for region, alpha in pairs(regionAlpha) do
+		pcall(region.SetAlpha, region, alpha)
+		regionAlpha[region] = nil -- clearing an existing key during pairs is allowed
 	end
 end
 
@@ -63,18 +99,29 @@ end
 -------------------------------------------------------------------------------
 -- Minimal skin
 -------------------------------------------------------------------------------
+-- Every skin function is also a hook target; while switched off they do nothing.
 local function SkinCount(button)
+	if not ns:IsEnabled() then
+		return
+	end
 	local count = button.Count or _G[(button:GetName() or "") .. "Count"]
 	if count and count.SetAlpha then
+		RecordAlpha(count)
 		count:SetAlpha((ns.db and ns.db.showCount) and 1 or 0)
 	end
 end
 
 local function HideHotKey(button)
+	if not ns:IsEnabled() then
+		return
+	end
 	HideRegion(button.HotKey or _G[(button:GetName() or "") .. "HotKey"])
 end
 
 local function SkinButton(button)
+	if not ns:IsEnabled() then
+		return
+	end
 	local name = button:GetName() or ""
 	-- Icon frame / border art. Kept: icon, cooldowns, proc glow (SpellActivationAlert),
 	-- pushed/highlight/checked feedback, flyout arrow.
@@ -92,6 +139,9 @@ local function SkinButton(button)
 end
 
 local function SkinDividers(bar)
+	if not ns:IsEnabled() then
+		return
+	end
 	for _, key in ipairs({ "HorizontalDividersPool", "VerticalDividersPool" }) do
 		local pool = bar[key]
 		if pool and type(pool.EnumerateActive) == "function" then
@@ -105,6 +155,9 @@ local function SkinDividers(bar)
 end
 
 local function SkinBar(bar)
+	if not ns:IsEnabled() then
+		return
+	end
 	HideRegion(bar.BorderArt)            -- main bar frame art
 	HideRegion(bar.EndCaps)              -- gryphons / wyverns (frame holding both caps)
 	if bar.EndCaps then
@@ -115,18 +168,34 @@ local function SkinBar(bar)
 	SkinDividers(bar)
 end
 
+local function SkinAll()
+	for _, button in ipairs(buttons) do
+		SkinButton(button)
+	end
+	for _, bar in ipairs(bars) do
+		SkinBar(bar)
+	end
+end
+
+local hookedSkin = {} -- [button or bar] = true once its skin hooks are installed
+
+-- Safe to call again: each object is hooked once.
 local function SetupSkin()
 	for _, button in ipairs(buttons) do
 		SkinButton(button)
-		-- Blizzard re-shows / re-atlases some of these on updates; regions are
-		-- hidden with alpha so Show() does not bring them back, and these hooks
-		-- re-apply the alpha after anything that may reset them.
-		TryHook(button, "UpdateButtonArt", SkinButton)
-		TryHook(button, "UpdateHotkeys", HideHotKey)
-		TryHook(button, "Update", SkinButton)
-		TryHook(button, "UpdateCount", SkinCount)
+		if not hookedSkin[button] then
+			hookedSkin[button] = true
+			-- Blizzard re-shows / re-atlases some of these on updates; regions are
+			-- hidden with alpha so Show() does not bring them back, and these hooks
+			-- re-apply the alpha after anything that may reset them.
+			TryHook(button, "UpdateButtonArt", SkinButton)
+			TryHook(button, "UpdateHotkeys", HideHotKey)
+			TryHook(button, "Update", SkinButton)
+			TryHook(button, "UpdateCount", SkinCount)
+		end
 	end
-	if type(ActionButton_UpdateRangeIndicator) == "function" then
+	if not hookedSkin.rangeIndicator and type(ActionButton_UpdateRangeIndicator) == "function" then
+		hookedSkin.rangeIndicator = true
 		hooksecurefunc("ActionButton_UpdateRangeIndicator", function(button)
 			if ourButton[button] then
 				HideHotKey(button)
@@ -135,10 +204,13 @@ local function SetupSkin()
 	end
 	for _, bar in ipairs(bars) do
 		SkinBar(bar)
-		TryHook(bar, "UpdateDividers", SkinDividers)
-		TryHook(bar, "UpdateEndCaps", SkinBar)
-		TryHook(bar, "UpdateSystemSettingHideBarArt", SkinBar)
-		TryHook(bar, "UpdateSystemSettingHideBarScrolling", SkinBar)
+		if not hookedSkin[bar] then
+			hookedSkin[bar] = true
+			TryHook(bar, "UpdateDividers", SkinDividers)
+			TryHook(bar, "UpdateEndCaps", SkinBar)
+			TryHook(bar, "UpdateSystemSettingHideBarArt", SkinBar)
+			TryHook(bar, "UpdateSystemSettingHideBarScrolling", SkinBar)
+		end
 	end
 end
 
@@ -146,9 +218,10 @@ end
 -- Mouse handling (protected: only ever out of combat)
 -------------------------------------------------------------------------------
 -- Reads the wanted state when it runs, so a call queued during combat applies
--- the state that is current when combat ends, not a stale one.
+-- the state that is current when combat ends, not a stale one. Switched off:
+-- every frame gets its own mouse state back.
 local function ApplyMouse()
-	local show = ShouldShow()
+	local show = not ns:IsEnabled() or ShouldShow()
 	for frame, default in pairs(mouseDefault) do
 		local want = show and default or false
 		if not frame.IsMouseEnabled or frame:IsMouseEnabled() ~= want then
@@ -157,16 +230,31 @@ local function ApplyMouse()
 	end
 end
 
-local function DisablePageArrows()
+-- Page arrows: no mouse while switched on, their own state back while off.
+-- Out of combat only; reads the switch when it runs.
+local function SyncPageArrows()
 	local main = MainActionBar
 	local page = main and main.ActionBarPageNumber
 	if not page then
 		return
 	end
+	local on = ns:IsEnabled()
 	for _, key in ipairs({ "UpButton", "DownButton" }) do
 		local arrow = page[key]
 		if arrow and arrow.EnableMouse then
-			arrow:EnableMouse(false)
+			if on then
+				if arrowMouse[arrow] == nil then
+					local mouse = true
+					if arrow.IsMouseEnabled then
+						mouse = arrow:IsMouseEnabled() and true or false
+					end
+					arrowMouse[arrow] = mouse
+				end
+				arrow:EnableMouse(false)
+			elseif arrowMouse[arrow] ~= nil then
+				arrow:EnableMouse(arrowMouse[arrow])
+				arrowMouse[arrow] = nil
+			end
 		end
 	end
 end
@@ -175,6 +263,9 @@ end
 -- Visibility of bars 1 and 2
 -------------------------------------------------------------------------------
 local function Refresh(duration)
+	if not ns:IsEnabled() then
+		return
+	end
 	local show = ShouldShow()
 	for _, bar in ipairs(bars) do
 		ns:FadeTo(bar, show and 1 or 0, duration)
@@ -207,18 +298,53 @@ end
 -- keeps its own shown state, position and Edit Mode data, whatever Blizzard
 -- does to it stays invisible, its OnShow never fires (so the managed frame
 -- container never re-adopts it), and its key bindings keep working.
+-- Switched off, each bar goes back under the parent it had when we took it
+-- (Blizzard's choice, also if Blizzard reparented it in between). Edit Mode lays
+-- out bars by IsShown(), which a hidden parent does not change, so the bar's
+-- position and the stack around it are still right and no layout refresh is
+-- needed; the user's bar settings (enabled bars, visibility) apply again because
+-- Blizzard kept driving the bar's own shown state the whole time.
 -------------------------------------------------------------------------------
-local function ReparentHiddenBars()
+-- SetParent can move a frame to the new parent's strata and level; put back what it
+-- had before we took it, as Blizzard's FrameUtil.SetParentMaintainRenderLayering does.
+local function RestoreParent(frame, info)
+	frame:SetParent((info and info.parent) or UIParent)
+	if not info then
+		return
+	end
+	if info.strata and frame.SetFrameStrata and frame:GetFrameStrata() ~= info.strata then
+		frame:SetFrameStrata(info.strata)
+	end
+	if info.level and frame.SetFrameLevel and frame:GetFrameLevel() ~= info.level then
+		frame:SetFrameLevel(info.level)
+	end
+end
+
+-- Out of combat only. Reads the switch when it runs, so a step queued in combat
+-- never applies a stale state.
+local function SyncHiddenBars()
+	local on = ns:IsEnabled()
 	for frame in pairs(hiddenBars) do
-		if frame:GetParent() ~= ns.hiddenParent then
-			frame:SetParent(ns.hiddenParent)
+		local parent = frame:GetParent()
+		if on then
+			if parent ~= ns.hiddenParent then
+				origParent[frame] = {
+					parent = parent,
+					strata = frame.GetFrameStrata and frame:GetFrameStrata() or nil,
+					level = frame.GetFrameLevel and frame:GetFrameLevel() or nil,
+				}
+				frame:SetParent(ns.hiddenParent)
+			end
+		elseif parent == ns.hiddenParent then
+			RestoreParent(frame, origParent[frame])
+			origParent[frame] = nil
 		end
 	end
 end
 
 local function OnHiddenBarReparented(frame, parent)
-	if parent ~= ns.hiddenParent and hiddenBars[frame] then
-		ns:RunOutOfCombat(ReparentHiddenBars)
+	if parent ~= ns.hiddenParent and hiddenBars[frame] and ns:IsEnabled() then
+		ns:RunOutOfCombat(SyncHiddenBars)
 	end
 end
 
@@ -241,7 +367,8 @@ end
 local function CollectBars()
 	for _, info in ipairs(VISIBLE_BARS) do
 		local bar = _G[info.bar]
-		if bar and bar.SetAlpha then
+		if bar and bar.SetAlpha and not barKnown[bar] then
+			barKnown[bar] = true
 			bars[#bars + 1] = bar
 			if bar.EnableMouse and bar.IsMouseEnabled then
 				-- MainActionBar is mouse-enabled in its template; restore whatever it had.
@@ -274,7 +401,9 @@ local function WatchForceShowReasons()
 		EventRegistry:RegisterCallback("EditMode.Enter", function() SetForce("editmode", true) end, M)
 		EventRegistry:RegisterCallback("EditMode.Exit", function()
 			SetForce("editmode", false)
-			ns:RunOutOfCombat(ReparentHiddenBars)
+			if ns:IsEnabled() then
+				ns:RunOutOfCombat(SyncHiddenBars)
+			end
 		end, M)
 	end
 	if EditModeManagerFrame and type(EditModeManagerFrame.IsEditModeActive) == "function"
@@ -293,6 +422,8 @@ local function WatchForceShowReasons()
 	end
 end
 
+-- Called at login and on every switch-on. Hooks, events and the state callback
+-- are installed once; everything else is re-applied.
 function M:OnEnable()
 	CollectBars()
 	SetupSkin()
@@ -307,21 +438,28 @@ function M:OnEnable()
 		AddHiddenBar("PetActionBar")
 	end
 
-	ns:RunOutOfCombat(ReparentHiddenBars)
-	ns:RunOutOfCombat(DisablePageArrows)
+	ns:RunOutOfCombat(SyncHiddenBars)
+	ns:RunOutOfCombat(SyncPageArrows)
+
+	if installed then
+		-- Switched back on: Core fires the state callback next, which fades bars 1-2
+		-- to the current state and sets their mouse state.
+		return
+	end
+	installed = true
+
 	ns:RegisterEvent("PLAYER_ENTERING_WORLD", function()
-		ns:RunOutOfCombat(ReparentHiddenBars)
-		for _, button in ipairs(buttons) do
-			SkinButton(button)
+		if not ns:IsEnabled() then
+			return
 		end
-		for _, bar in ipairs(bars) do
-			SkinBar(bar)
-		end
+		ns:RunOutOfCombat(SyncHiddenBars)
+		SkinAll()
 	end)
 
 	WatchForceShowReasons()
 
-	-- Fires once right after all modules are enabled, then on every change.
+	-- Fires once right after all modules are enabled, then on every change
+	-- (Core does not fire it while switched off).
 	ns:RegisterStateCallback(function()
 		if not initialized then
 			initialized = true
@@ -332,10 +470,23 @@ function M:OnEnable()
 	end)
 end
 
+-- Master switch off: the default action bars, as if Movie UI were not installed.
+-- Alpha now (allowed in combat); mouse and parents out of combat, each step reading
+-- the switch when it runs.
+function M:OnDisable()
+	for _, bar in ipairs(bars) do
+		ns:FadeTo(bar, 1, 0) -- also stops a running fade
+	end
+	Unskin()
+	ns:RunOutOfCombat(ApplyMouse)
+	ns:RunOutOfCombat(SyncPageArrows)
+	ns:RunOutOfCombat(SyncHiddenBars)
+end
+
 ns:RegisterSlash("count", function()
 	ns.db.showCount = not ns.db.showCount
 	for _, button in ipairs(buttons) do
-		SkinCount(button)
+		SkinCount(button) -- no-op while switched off; applied on the next switch-on
 	end
 	ns:Print("stack/charge counts " .. (ns.db.showCount and "shown" or "hidden"))
 end, "toggle stack/charge count text on action bars 1 and 2")
