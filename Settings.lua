@@ -45,7 +45,8 @@ How it is built, checked against the wow-ui-source "forever" branch (1.60.1 / ga
    step) with options:SetLabelFormatter(MinimalSliderWithSteppersMixin.Label.Right, fn) for the value text.
    slider:SetParentInitializer(checkbox, predicate) greys the slider out while the checkbox is off.
 
-"Nameplates" section (Plates.lua): two checkboxes built the same way, the second a child of the first.
+"Nameplates" section (Plates.lua): three checkboxes built the same way, the second and third children of the
+first.
 
 To add more controls later, add another AddSection(function(category, layout) ... end) below. Each
 builder returns how many elements it added; the page is registered only if something was added.
@@ -289,6 +290,37 @@ AddSection(function(newCategory, layout)
 		end
 	end
 
+	local hideNamesSetting
+	local okNames, registeredNames = pcall(Settings.RegisterProxySetting, newCategory, "MOVIEUI_PLATES_HIDE_NAMES",
+		varType.Boolean or "boolean", "Hide the game's floating names", false,
+		function()
+			return Plates:IsHideNames()
+		end,
+		function(value)
+			inSetter = true
+			Plates:SetHideNames(value)
+			inSetter = false
+		end)
+	if okNames and registeredNames then
+		local okNamesInit, namesCheckbox = pcall(Settings.CreateCheckboxInitializer, registeredNames, nil,
+			"Where a unit has no nameplate (too far away, or a kind of unit whose nameplates are off) the game draws its own name above it. That text is not a nameplate and cannot be restyled, so it stands out next to the minimal nameplates."
+			.. "\n\nThis switches those names off while minimal nameplates are on, and puts them back as you had them when it is off. Units without a nameplate then show no name: to name friendly players or NPCs, turn on their nameplates in the game's Nameplates options."
+			.. "\n\nYour own name is not changed.")
+		if okNamesInit and namesCheckbox then
+			hideNamesSetting = registeredNames
+			if type(namesCheckbox.SetParentInitializer) == "function" then
+				pcall(namesCheckbox.SetParentInitializer, namesCheckbox, checkbox, function()
+					return Plates:IsOn()
+				end)
+			end
+			if type(namesCheckbox.AddSearchTags) == "function" then
+				namesCheckbox:AddSearchTags("nameplate", "name")
+			end
+			layout:AddInitializer(namesCheckbox)
+			added = added + 1
+		end
+	end
+
 	-- /mui plates changed a setting: let the checkboxes show it.
 	Plates:SetChangedCallback(function()
 		if inSetter then
@@ -299,6 +331,9 @@ AddSection(function(newCategory, layout)
 		end
 		if hideFullSetting and type(hideFullSetting.NotifyUpdate) == "function" then
 			pcall(hideFullSetting.NotifyUpdate, hideFullSetting)
+		end
+		if hideNamesSetting and type(hideNamesSetting.NotifyUpdate) == "function" then
+			pcall(hideNamesSetting.NotifyUpdate, hideNamesSetting)
 		end
 	end)
 	return added

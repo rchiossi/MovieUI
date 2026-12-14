@@ -78,8 +78,19 @@ Not drawn (Blizzard draws them on the UnitFrame, which is invisible): buffs and 
 health text, threat glow and colours, elite/rare/quest/PvP icons, the level badge, the soft target icon,
 heal prediction and absorbs, the cast icon and cast target, UI widgets on unit plates.
 
-Settings: ns.db.plates.enabled (settings page, /mui plates) and ns.db.plates.hideFull (settings page,
-/mui plates full). Sizes are read when a plate frame is created, so a changed size applies after /reload.
+The game's floating names are not nameplates. Beyond nameplate range, and on every unit that gets no
+nameplate (by default friendly players and friendly NPCs), the client itself draws the unit's name in the
+world; no addon can restyle that text, it has no frame and no event. It is governed by the "UnitName..."
+CVars of the game's Names options (Blizzard_SettingsDefinitions_Frame/Nameplates.lua). So next to our plates
+there are names in the game's look, and a unit walking into nameplate range swaps from one to the other.
+The "hideNames" setting (off unless asked for) sets those CVars to 0 while minimal nameplates run and puts
+back what they were, the way Overhead.lua handles the friendly nameplate CVars. The player's own name
+(UnitNameOwn) is left alone.
+
+Settings: ns.db.plates.enabled (settings page, /mui plates), ns.db.plates.hideFull (settings page,
+/mui plates full) and ns.db.plates.hideNames (settings page, /mui plates names). /mui plates status prints
+how many of the game's nameplates are ours. Sizes are read when a plate frame is created, so a changed size
+applies after /reload.
 ]]
 
 local M = {}
@@ -88,6 +99,8 @@ ns.Plates = M
 ns.defaults.plates = {
 	enabled = true,
 	hideFull = true,  -- a health bar at 100% is hidden (the name stays), except on the current target
+	hideNames = false, -- the game's own floating names (drawn where there is no nameplate) are switched off
+	-- savedNames = { cvar = value }: what the name CVars were before hideNames changed them
 	width = 96,
 	healthHeight = 5,
 	castHeight = 3,
@@ -1093,6 +1106,127 @@ local function refreshAllSoon()
 end
 
 -------------------------------------------------------------------------------
+-- The game's floating names
+-------------------------------------------------------------------------------
+
+-- The CVars of the game's Names options, and the per-kind ones older clients have. One this client does
+-- not know reads as nil and is skipped. UnitNameOwn (the player's own name) is not in the list.
+local NAME_CVARS = {
+	"UnitNameFriendlyPlayerName", "UnitNameFriendlyMinionName",
+	"UnitNameFriendlyPetName", "UnitNameFriendlyGuardianName", "UnitNameFriendlyTotemName",
+	"UnitNameEnemyPlayerName", "UnitNameEnemyMinionName",
+	"UnitNameEnemyPetName", "UnitNameEnemyGuardianName", "UnitNameEnemyTotemName",
+	"UnitNameNPC", "UnitNameFriendlySpecialNPCName", "UnitNameHostleNPC", "UnitNameInteractiveNPC",
+	"UnitNameNonCombatCreatureName",
+}
+
+local function getCVar(name)
+	local get = (C_CVar and C_CVar.GetCVar) or GetCVar
+	local v = read(get, name)
+	if v == nil then
+		return nil
+	end
+	return tostring(v)
+end
+
+local function setCVar(name, value)
+	local set = (C_CVar and C_CVar.SetCVar) or SetCVar
+	if type(set) ~= "function" then
+		return false
+	end
+	return (pcall(set, name, value))
+end
+
+local namesNoticePrinted = false
+
+-- Switches the game's floating names off while the option applies and puts them back when it does not.
+-- Always run through ns:RunOutOfCombat; it reads the settings when it runs, so switching twice in one
+-- fight never applies a stale state.
+local function applyHideNames()
+	local s = ns.db and ns.db.plates
+	if not s then
+		return
+	end
+	if supported and s.enabled and s.hideNames and ns:IsEnabled() then
+		local changed = false
+		for _, name in ipairs(NAME_CVARS) do
+			local current = getCVar(name)
+			if current ~= nil and current ~= "0" and setCVar(name, "0") then
+				if type(s.savedNames) ~= "table" then
+					s.savedNames = {}
+				end
+				if s.savedNames[name] == nil then
+					s.savedNames[name] = current
+				end
+				changed = true
+			end
+		end
+		if changed and not namesNoticePrinted then
+			namesNoticePrinted = true
+			ns:Print("switched off the game's floating names. /mui plates names brings them back.")
+		end
+	elseif type(s.savedNames) == "table" then
+		for _, name in ipairs(NAME_CVARS) do
+			local saved = s.savedNames[name]
+			-- Only what is still as we set it; a value the user changed since is theirs.
+			if saved ~= nil and getCVar(name) == "0" then
+				setCVar(name, saved)
+			end
+		end
+		s.savedNames = nil
+	end
+end
+
+-- For /mui plates status: how many of the game's nameplates are ours, and whether the game still draws
+-- floating names. Tells a nameplate we failed to take over from a name that never was a nameplate.
+local function printStatus()
+	if not supported then
+		ns:Print("minimal nameplates are not available on this client.")
+		return
+	end
+	local total, ours, objects, unready, other = 0, 0, 0, 0, 0
+	local ok, plates = pcall(C_NamePlate.GetNamePlates)
+	if ok and not isSecret(plates) and type(plates) == "table" then
+		for _, plate in pairs(plates) do
+			if not isSecret(plate) and type(plate) == "table" and not forbidden(plate) then
+				total = total + 1
+				local unit = field(plate, "unitToken") or field(field(plate, "UnitFrame"), "unit")
+				if byPlate[plate] then
+					ours = ours + 1
+				elseif type(unit) == "string" and special(unit) then
+					objects = objects + 1
+				elseif field(plate, "UnitFrame") == nil then
+					unready = unready + 1
+				else
+					other = other + 1
+				end
+			end
+		end
+	end
+	ns:Print(string.format("the game shows %d nameplates: %d minimal, %d objects or widgets left to the game, %d not taken over.",
+		total, ours, objects, unready + other))
+	local known, on = 0, 0
+	for _, name in ipairs(NAME_CVARS) do
+		local v = getCVar(name)
+		if v ~= nil then
+			known = known + 1
+			if v ~= "0" then
+				on = on + 1
+			end
+		end
+	end
+	if on > 0 then
+		ns:Print(string.format("the game's floating names are on (%d of %d kinds). They are drawn where a unit has no nameplate; /mui plates names hides them.",
+			on, known))
+	else
+		ns:Print("the game's floating names are off.")
+	end
+	if not running then
+		ns:Print("minimal nameplates are " .. (db().enabled and "waiting for Movie UI to be switched on." or "off."))
+	end
+end
+
+-------------------------------------------------------------------------------
 -- Events
 -------------------------------------------------------------------------------
 
@@ -1191,11 +1325,13 @@ function M:OnEnable()
 	if db().enabled then
 		start()
 	end
+	ns:RunOutOfCombat(applyHideNames)
 end
 
 -- Master switch off: Blizzard's nameplates exactly as they were. The setting is not changed.
 function M:OnDisable()
 	stop()
+	ns:RunOutOfCombat(applyHideNames) -- puts the game's floating names back if we switched them off
 end
 
 function M:IsOn()
@@ -1215,6 +1351,7 @@ function M:SetOn(on)
 	elseif ns:IsEnabled() then
 		start()
 	end
+	ns:RunOutOfCombat(applyHideNames)
 	if changedCallback then
 		pcall(changedCallback)
 	end
@@ -1233,6 +1370,24 @@ function M:SetHideFull(on)
 	for _, f in pairs(byPlate) do
 		updateHealth(f)
 	end
+	if changedCallback then
+		pcall(changedCallback)
+	end
+end
+
+function M:IsHideNames()
+	return db().hideNames and true or false
+end
+
+-- Whether the game's own floating names are switched off while minimal nameplates run. Changes game
+-- options (the "UnitName..." CVars), so it is off unless asked for; what they were is put back.
+function M:SetHideNames(on)
+	local s = ns.db and ns.db.plates
+	if not s then
+		return
+	end
+	s.hideNames = on and true or false
+	ns:RunOutOfCombat(applyHideNames)
 	if changedCallback then
 		pcall(changedCallback)
 	end
@@ -1266,7 +1421,26 @@ function M:RegisterCallback(fn)
 end
 
 ns:RegisterSlash("plates", function(rest)
-	if type(rest) == "string" and string.lower(rest) == "full" then
+	local sub = type(rest) == "string" and string.lower(rest) or ""
+	if sub == "status" then
+		printStatus()
+		return
+	end
+	if sub == "names" then
+		local hide = not M:IsHideNames()
+		M:SetHideNames(hide)
+		if not hide then
+			ns:Print("the game's floating names are back as you had them.")
+		elseif not (M:IsOn() and ns:IsEnabled()) then
+			ns:Print("the game's floating names will be hidden while minimal nameplates are on.")
+		elseif InCombatLockdown and InCombatLockdown() then
+			ns:Print("the game's floating names will be hidden when you leave combat.")
+		else
+			ns:Print("the game's floating names are hidden. Units without a nameplate show no name.")
+		end
+		return
+	end
+	if sub == "full" then
 		local hide = not M:IsHideFull()
 		M:SetHideFull(hide)
 		ns:Print(hide and "nameplate health bars are hidden at full health (your target's always shows)."
@@ -1282,6 +1456,6 @@ ns:RegisterSlash("plates", function(rest)
 	else
 		ns:Print("minimal nameplates " .. (on and "on." or "off. The game's own nameplates are back."))
 	end
-end, "toggle the minimal nameplates (\"plates full\": hide health bars at full health or always show them)")
+end, "toggle the minimal nameplates (\"plates full\": health bars at full health, \"plates names\": the game's floating names, \"plates status\": what is shown)")
 
 ns:RegisterModule("Plates", M)
