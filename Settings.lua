@@ -48,6 +48,9 @@ How it is built, checked against the wow-ui-source "forever" branch (1.60.1 / ga
 "When to show" section (ActionBars.lua, DamageMeter.lua, FishingBar.lua): one dropdown per element, built like
 the managed frame rows below, backed by the module's GetMode / SetMode.
 
+"Action bar placement" section (BarPlacement.lua): a checkbox, two buttons that are its children (built like
+"Add a frame" below) and a percent slider for the background opacity, built like the overhead height slider.
+
 "Nameplates" section (Plates.lua): three checkboxes built the same way, the second and third children of the
 first, then a dropdown for the font and two sliders for its size, on the target and on the others. Those are not
 children: the font and the target's size also style the target's health text (Nameplates.lua), which is there with
@@ -159,6 +162,102 @@ AddSection(function(newCategory, layout)
 	end
 	for _, initializer in ipairs(initializers) do
 		layout:AddInitializer(initializer)
+	end
+	return added
+end)
+
+-- Where action bars 1 and 2 sit and the background behind them (BarPlacement.lua): the placement checkbox,
+-- the move and reset buttons (children of the checkbox) and the background opacity slider, in percent.
+AddSection(function(newCategory, layout)
+	local Placement = ns.BarPlacement
+	if not Placement or type(Settings.RegisterProxySetting) ~= "function"
+		or type(Settings.CreateCheckboxInitializer) ~= "function" then
+		return 0
+	end
+	local varType = Settings.VarType or {}
+
+	local ok, placeSetting = pcall(Settings.RegisterProxySetting, newCategory, "MOVIEUI_PLACE_BARS",
+		varType.Boolean or "boolean", "Place the action bars", true,
+		function()
+			return Placement:IsPlacing()
+		end,
+		function(value)
+			Placement:SetPlacing(value)
+		end)
+	if not ok or not placeSetting then
+		return 0
+	end
+	local okInit, checkbox = pcall(Settings.CreateCheckboxInitializer, placeSetting, nil,
+		"Movie UI puts action bars 1 and 2 where you want them: by default centred, bar 2 on top of bar 1, a tenth of the screen up from the bottom."
+		.. "\n\nSwitch this off to leave them where Edit Mode puts them. Edit Mode always shows and saves the game's own layout, which is also used while Movie UI is switched off.")
+	if not okInit or not checkbox then
+		return 0
+	end
+
+	local added = 0
+	if type(CreateSettingsListSectionHeaderInitializer) == "function" then
+		layout:AddInitializer(CreateSettingsListSectionHeaderInitializer("Action bar placement",
+			"Where action bars 1 and 2 sit while Movie UI is on, and the background behind them."))
+		added = added + 1
+	end
+	if type(checkbox.AddSearchTags) == "function" then
+		checkbox:AddSearchTags("action bar", "move", "position")
+	end
+	layout:AddInitializer(checkbox)
+	added = added + 1
+
+	if type(CreateSettingsButtonInitializer) == "function" then
+		local function AddButton(name, text, click, tooltip)
+			local okButton, button = pcall(CreateSettingsButtonInitializer, name, text, click, tooltip, true)
+			if not okButton or not button then
+				return
+			end
+			if type(button.SetParentInitializer) == "function" then
+				pcall(button.SetParentInitializer, button, checkbox, function()
+					return Placement:IsPlacing()
+				end)
+			end
+			layout:AddInitializer(button)
+			added = added + 1
+		end
+		AddButton("Move the action bars", "Move", function()
+			Placement:Unlock()
+		end, "Closes this window and shows the action bars with a handle on each: drag one to move it, right click it to put it back. Also /mui move."
+			.. "\n\nBar 2 moves with bar 1 until you move bar 2 itself.")
+		AddButton("Default spot", "Reset", function()
+			Placement:ResetPositions()
+		end, "Puts both bars back: centred, bar 2 on top of bar 1, a tenth of the screen up from the bottom.")
+	end
+
+	if type(Settings.CreateSliderInitializer) == "function" and type(Settings.CreateSliderOptions) == "function" then
+		local okSetting, opacitySetting = pcall(Settings.RegisterProxySetting, newCategory, "MOVIEUI_BAR_BACKGROUND",
+			varType.Number or "number", "Background opacity", math.floor(ns.defaults.barBackdrop * 100 + 0.5),
+			function()
+				return math.floor(Placement:GetBackdropOpacity() * 100 + 0.5)
+			end,
+			function(value)
+				Placement:SetBackdropOpacity((tonumber(value) or 0) / 100)
+			end)
+		if okSetting and opacitySetting then
+			local okSlider, slider = pcall(function()
+				local options = Settings.CreateSliderOptions(0, 100, 5)
+				local labels = MinimalSliderWithSteppersMixin and MinimalSliderWithSteppersMixin.Label
+				if labels and labels.Right and type(options.SetLabelFormatter) == "function" then
+					options:SetLabelFormatter(labels.Right, function(value)
+						return string.format("%d%%", math.floor((tonumber(value) or 0) + 0.5))
+					end)
+				end
+				return Settings.CreateSliderInitializer(opacitySetting, options,
+					"How dark the black background behind action bars 1 and 2 is. It fades in and out with the bars. 0% shows no background.")
+			end)
+			if okSlider and slider then
+				if type(slider.AddSearchTags) == "function" then
+					slider:AddSearchTags("action bar", "background", "opacity")
+				end
+				layout:AddInitializer(slider)
+				added = added + 1
+			end
+		end
 	end
 	return added
 end)

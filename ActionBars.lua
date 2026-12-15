@@ -10,6 +10,8 @@ local ADDON, ns = ...
 --    hidden for good by reparenting it to ns.hiddenParent.
 --  * Override/vehicle bar, possess bar, extra action button and zone ability
 --    are left alone.
+--  * Where bars 1 and 2 sit on screen, and the background behind them, is
+--    BarPlacement.lua. Its background frames fade with the bars: M:AddFollower.
 --  * Switched off (master switch, M:OnDisable): bars 1 and 2 back at alpha 1 with
 --    their mouse state, the skin undone, every other bar back under the parent
 --    Blizzard gave it. Undoing the skin only needs the alpha back: Blizzard_ActionBar
@@ -54,6 +56,7 @@ local barKnown = {}      -- [bar] = true once collected
 local regionAlpha = {}   -- [region] = alpha it had before the skin changed it
 local arrowMouse = {}    -- [page arrow] = mouse state before we disabled it
 local origParent = {}    -- [hidden bar] = { parent, strata, level } Blizzard gave it
+local followers = {}     -- our own frames that fade in and out with bars 1 and 2
 
 -------------------------------------------------------------------------------
 -- Helpers
@@ -275,6 +278,9 @@ local function Refresh(duration)
 	for _, bar in ipairs(bars) do
 		ns:FadeTo(bar, show and 1 or 0, duration)
 	end
+	for _, frame in ipairs(followers) do
+		ns:FadeTo(frame, show and 1 or 0, duration)
+	end
 	-- Showing: mouse on now. On PLAYER_REGEN_DISABLED this runs synchronously
 	-- before lockdown begins; if lockdown already started it is queued.
 	-- Hiding: mouse off (also only out of combat).
@@ -294,6 +300,21 @@ end
 
 function M:GetMode()
 	return ns.db.actionBars
+end
+
+-- Shows bars 1 and 2 whatever the setting while reason is on (BarPlacement.lua: moving them).
+function M:SetForceShow(reason, on)
+	SetForce(reason, on)
+end
+
+-- frame (one of Movie UI's own, never a Blizzard frame) fades in and out with bars 1 and 2
+-- while switched on. Switched off it is left alone: its owner hides it.
+function M:AddFollower(frame)
+	if not frame or not frame.SetAlpha then
+		return
+	end
+	followers[#followers + 1] = frame
+	frame:SetAlpha((initialized and ns:IsEnabled() and ShouldShow()) and 1 or 0)
 end
 
 function M:SetMode(mode)
