@@ -295,6 +295,17 @@ function ns:IsActive()
 	return active
 end
 
+-- The choice offered for elements with a "when to show it" option (action bars 1 and 2, the
+-- damage meter, the fishing bar). "active" is the addon's one visibility rule.
+ns.SHOW_ACTIVE, ns.SHOW_NEVER, ns.SHOW_ALWAYS = "active", "hidden", "shown"
+
+function ns:ShouldShow(mode)
+	if mode == ns.SHOW_NEVER then
+		return false
+	end
+	return mode == ns.SHOW_ALWAYS or active
+end
+
 local function IsSheathed()
 	if not GetSheathState then
 		return true

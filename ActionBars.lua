@@ -3,6 +3,9 @@ local ADDON, ns = ...
 -- Owns every action bar frame.
 --  * Bars 1 (MainActionBar) and 2 (MultiBarBottomLeft): alpha 0 while idle, fade
 --    to 1 while active, minimal "icons only" skin, no mouse while invisible.
+--    ns.db.actionBars ("active", "hidden" or "shown", see ns:ShouldShow) can keep
+--    them hidden or shown instead. Edit Mode, dragging a spell and quick keybind
+--    mode show them whatever the setting.
 --  * Every other action bar (bars 3-8, and optionally stance and pet bar) is
 --    hidden for good by reparenting it to ns.hiddenParent.
 --  * Override/vehicle bar, possess bar, extra action button and zone ability
@@ -19,7 +22,9 @@ local ADDON, ns = ...
 -- Everything is nil-checked: a missing frame or region is a silent no-op.
 
 local M = {}
+ns.ActionBars = M
 
+ns.defaults.actionBars = ns.SHOW_ACTIVE -- bars 1 and 2
 ns.defaults.showCount = false
 ns.defaults.hideStanceBar = true
 ns.defaults.hidePetBar = true
@@ -93,7 +98,7 @@ local function TryHook(object, method, hook)
 end
 
 local function ShouldShow()
-	return ns:IsActive() or next(forceShow) ~= nil
+	return next(forceShow) ~= nil or ns:ShouldShow(ns.db.actionBars)
 end
 
 -------------------------------------------------------------------------------
@@ -284,6 +289,17 @@ local function SetForce(reason, on)
 	forceShow[reason] = on
 	if initialized then
 		Refresh()
+	end
+end
+
+function M:GetMode()
+	return ns.db.actionBars
+end
+
+function M:SetMode(mode)
+	ns.db.actionBars = mode
+	if initialized then
+		Refresh() -- does nothing while switched off; the next switch-on applies it
 	end
 end
 

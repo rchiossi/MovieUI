@@ -45,6 +45,9 @@ How it is built, checked against the wow-ui-source "forever" branch (1.60.1 / ga
    step) with options:SetLabelFormatter(MinimalSliderWithSteppersMixin.Label.Right, fn) for the value text.
    slider:SetParentInitializer(checkbox, predicate) greys the slider out while the checkbox is off.
 
+"When to show" section (ActionBars.lua, DamageMeter.lua, FishingBar.lua): one dropdown per element, built like
+the managed frame rows below, backed by the module's GetMode / SetMode.
+
 "Nameplates" section (Plates.lua): three checkboxes built the same way, the second and third children of the
 first.
 
@@ -88,6 +91,71 @@ AddSection(function(_, layout)
 				added = added + 1
 			end
 		end
+	end
+	return added
+end)
+
+-- When to show action bars 1 and 2, the damage meter and the fishing bar: one dropdown each.
+AddSection(function(newCategory, layout)
+	if type(Settings.RegisterProxySetting) ~= "function" or type(Settings.CreateDropdownInitializer) ~= "function"
+		or type(Settings.CreateControlTextContainer) ~= "function" then
+		return 0
+	end
+	local function Options()
+		local container = Settings.CreateControlTextContainer()
+		container:Add(ns.SHOW_ACTIVE, "Only when active", "Shown in combat or with a weapon drawn, hidden otherwise.")
+		container:Add(ns.SHOW_NEVER, "Always hidden", "Never shown.")
+		container:Add(ns.SHOW_ALWAYS, "Always shown", "Never hidden by Movie UI.")
+		return container:GetData()
+	end
+
+	local initializers = {}
+	local function AddRow(module, variable, label, tooltip, ...)
+		if not module then
+			return
+		end
+		local ok, setting = pcall(Settings.RegisterProxySetting, newCategory, variable,
+			Settings.VarType and Settings.VarType.String or "string", label, ns.SHOW_ACTIVE,
+			function()
+				return module:GetMode()
+			end,
+			function(value)
+				module:SetMode(value)
+			end)
+		if not ok or not setting then
+			return
+		end
+		local okInit, initializer = pcall(Settings.CreateDropdownInitializer, setting, Options, tooltip)
+		if not okInit or not initializer then
+			return
+		end
+		if type(initializer.AddSearchTags) == "function" then
+			initializer:AddSearchTags(...)
+		end
+		initializers[#initializers + 1] = initializer
+	end
+
+	AddRow(ns.ActionBars, "MOVIEUI_SHOW_ACTION_BARS", "Action bars 1 and 2",
+		"When your skills are on screen. Their key bindings work while they are hidden."
+		.. "\n\nDragging a spell, Edit Mode and quick keybind mode always show them.", "action bar", "skill")
+	AddRow(ns.DamageMeter, "MOVIEUI_SHOW_DAMAGE_METER", "Damage meter",
+		"The game's built-in damage meter. It keeps counting while it is hidden."
+		.. "\n\nThe meter's own options still apply: it has to be switched on in the game, and its visibility in Edit Mode can hide it too.",
+		"damage", "dps")
+	AddRow(ns.FishingBar, "MOVIEUI_SHOW_FISHING_BAR", "Fishing bar",
+		"The cast bar while you are fishing. Other casts are not affected.", "fishing", "cast bar")
+
+	if #initializers == 0 then
+		return 0
+	end
+	local added = #initializers
+	if type(CreateSettingsListSectionHeaderInitializer) == "function" then
+		layout:AddInitializer(CreateSettingsListSectionHeaderInitializer("When to show",
+			"Choose when each of these parts of the game's interface is on screen."))
+		added = added + 1
+	end
+	for _, initializer in ipairs(initializers) do
+		layout:AddInitializer(initializer)
 	end
 	return added
 end)

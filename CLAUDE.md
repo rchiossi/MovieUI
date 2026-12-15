@@ -30,6 +30,7 @@ Core services:
 - `ns.defaults` / `ns.db`: modules add their defaults at file load. Core merges them into the `MovieUIDB` saved variable on `ADDON_LOADED`, so `ns.db` is nil before that.
 - `ns:RegisterEvent`, `ns:RegisterSlash`: each callback runs isolated, so one error doesn't stop the others. There is no unregister for events.
 - `ns:IsActive` / `ns:RegisterStateCallback`: the active/idle state. Active means in combat or weapon drawn. Sheathing has no event, so Core polls `GetSheathState()`; going idle waits `idleDelay` seconds. On combat start the callbacks run inside `PLAYER_REGEN_DISABLED`, before lockdown, while protected calls are still allowed.
+- `ns:ShouldShow(mode)`: whether an element with a "when to show it" option (`ns.SHOW_ACTIVE`, `ns.SHOW_NEVER`, `ns.SHOW_ALWAYS`) is on screen now. Used by `ActionBars.lua` (bars 1 and 2), `DamageMeter.lua` and `FishingBar.lua`.
 - `ns:RunOutOfCombat(fn)`: runs now, or queues until combat ends. A queued function must read the current state when it runs, not capture it when queued.
 - `ns:FadeTo(frame, alpha, duration, onFinished)`: the shared fader. It only calls `GetAlpha` / `SetAlpha`, so it also accepts a proxy table (see `SwingTimer.lua`).
 - `ns.hiddenParent`: a hidden frame; anything reparented to it stays invisible however often Blizzard shows it.
@@ -49,7 +50,7 @@ Switched off, the game must behave as if Movie UI were not installed, without a 
 Never call `Hide` / `SetShown` on Edit Mode or protected frames, replace Blizzard functions, or write fields on Blizzard tables: that causes taint, and Blizzard shows the frames again anyway. Use one of these:
 
 - **Reparent to `ns.hiddenParent`**, out of combat, with a `SetParent` hook that re-asserts it: frames that are never shown (`Hud.lua`, `Minimap.lua`, the extra bars in `ActionBars.lua`).
-- **Alpha 0 with a `SetAlpha` hook** that re-applies ours when Blizzard sets its own: frames Blizzard must keep driving (`SwingTimer.lua`, `Objectives.lua`, `Plates.lua`). Where Blizzard's alpha varies, the hook also records it so it can be restored.
+- **Alpha 0 with a `SetAlpha` hook** that re-applies ours when Blizzard sets its own: frames Blizzard must keep driving (`SwingTimer.lua`, `FishingBar.lua`, `Objectives.lua`, `Plates.lua`). Where Blizzard's alpha varies, the hook also records it so it can be restored. `DamageMeter.lua` needs no hook, but must use alpha: its `OnShow` reads values that are secret in combat, so showing it from addon code would taint it.
 - **Reparent into a container and drive the container**: other addons' frames (`Frames.lua`), so the owning addon keeps control of its own alpha and shown state. Protected frames use separate containers.
 
 Each file's header comment explains why its technique was chosen, what was checked in the Blizzard source and the known limits. Read it before changing the file, and keep it current.
@@ -64,6 +65,6 @@ Each file's header comment explains why its technique was chosen, what was check
 
 ## Design rules
 
-- There is one visibility rule, active or idle. The overhead bars and nameplates are exempt: they show whenever they have something to tell.
+- There is one visibility rule, active or idle. Action bars 1 and 2, the damage meter and the fishing bar follow it by default and have an option to be always hidden or always shown. The overhead bars and nameplates are exempt: they show whenever they have something to tell.
 - No reveal on mouseover. Hidden HUD elements are reached through the game's own keybinds.
 - Never modify another addon's files; support for other addons (such as Chattynator in `Chat.lua`) lives here.
