@@ -49,7 +49,10 @@ How it is built, checked against the wow-ui-source "forever" branch (1.60.1 / ga
 the managed frame rows below, backed by the module's GetMode / SetMode.
 
 "Nameplates" section (Plates.lua): three checkboxes built the same way, the second and third children of the
-first.
+first, then a dropdown for the font and two sliders for its size, on the target and on the others. Those are not
+children: the font and the target's size also style the target's health text (Nameplates.lua), which is there with
+minimal nameplates off too. The dropdown asks for its
+options every time it is shown, so fonts registered by other addons after login are in the list.
 
 To add more controls later, add another AddSection(function(category, layout) ... end) below. Each
 builder returns how many elements it added; the page is registered only if something was added.
@@ -284,7 +287,7 @@ AddSection(function(newCategory, layout)
 	return added
 end)
 
--- Minimal nameplates (Plates.lua): the on/off checkbox and "hide at full health". Also before "Other addons'
+-- Minimal nameplates (Plates.lua): the on/off checkbox, its two options, and the font. Also before "Other addons'
 -- frames", for the same reason.
 AddSection(function(newCategory, layout)
 	local Plates = ns.Plates
@@ -387,6 +390,82 @@ AddSection(function(newCategory, layout)
 			layout:AddInitializer(namesCheckbox)
 			added = added + 1
 		end
+	end
+
+	if type(Settings.CreateDropdownInitializer) == "function" and type(Settings.CreateControlTextContainer) == "function" then
+		local okFont, fontSetting = pcall(Settings.RegisterProxySetting, newCategory, "MOVIEUI_PLATES_FONT",
+			varType.String or "string", "Nameplate font", Plates.FONT_DEFAULT,
+			function()
+				return Plates:GetFont()
+			end,
+			function(value)
+				Plates:SetFont(value)
+			end)
+		if okFont and fontSetting then
+			local function FontOptions()
+				local container = Settings.CreateControlTextContainer()
+				container:Add(Plates.FONT_DEFAULT, "Game default")
+				local names, known = Plates:GetFontNames()
+				for _, name in ipairs(names) do
+					container:Add(name, known[name] and name or (name .. " (not available)"))
+				end
+				return container:GetData()
+			end
+			local okDropdown, dropdown = pcall(Settings.CreateDropdownInitializer, fontSetting, FontOptions,
+				"The font of the names, levels and spell names on the minimal nameplates, and of your target's health text and stack counts."
+				.. "\n\nFonts that your other addons share are in the list too. If the addon a font comes from is gone, the game's default font is used.")
+			if okDropdown and dropdown then
+				if type(dropdown.AddSearchTags) == "function" then
+					dropdown:AddSearchTags("nameplate", "font", "text")
+				end
+				layout:AddInitializer(dropdown)
+				added = added + 1
+			end
+		end
+	end
+
+	if type(Settings.CreateSliderInitializer) == "function" and type(Settings.CreateSliderOptions) == "function" then
+		local function AddSizeSlider(variable, label, tooltip, get, set)
+			local okSize, sizeSetting = pcall(Settings.RegisterProxySetting, newCategory, variable,
+				varType.Number or "number", label, ns.defaults.plates.fontSize, get, set)
+			if not okSize or not sizeSetting then
+				return
+			end
+			local okSlider, slider = pcall(function()
+				local options = Settings.CreateSliderOptions(Plates.MIN_FONT_SIZE, Plates.MAX_FONT_SIZE, 1)
+				local labels = MinimalSliderWithSteppersMixin and MinimalSliderWithSteppersMixin.Label
+				if labels and labels.Right and type(options.SetLabelFormatter) == "function" then
+					options:SetLabelFormatter(labels.Right, function(value)
+						return string.format("%d", math.floor((tonumber(value) or 0) + 0.5))
+					end)
+				end
+				return Settings.CreateSliderInitializer(sizeSetting, options, tooltip)
+			end)
+			if okSlider and slider then
+				if type(slider.AddSearchTags) == "function" then
+					slider:AddSearchTags("nameplate", "font", "text", "size", "target")
+				end
+				layout:AddInitializer(slider)
+				added = added + 1
+			end
+		end
+
+		AddSizeSlider("MOVIEUI_PLATES_TARGET_FONT_SIZE", "Font size on your target",
+			"The size of the name and level on your target's minimal nameplate, and of its health text. The spell name under the cast bar is one size smaller.",
+			function()
+				return Plates:GetTargetFontSize()
+			end,
+			function(value)
+				Plates:SetTargetFontSize(value)
+			end)
+		AddSizeSlider("MOVIEUI_PLATES_FONT_SIZE", "Font size on other nameplates",
+			"The size of the names on the minimal nameplates of everyone but your target. Spell names under the cast bar are one size smaller.",
+			function()
+				return Plates:GetFontSize()
+			end,
+			function(value)
+				Plates:SetFontSize(value)
+			end)
 	end
 
 	-- /mui plates changed a setting: let the checkboxes show it.

@@ -57,7 +57,7 @@ Each file's header comment explains why its technique was chosen, what was check
 
 ### Links between modules
 
-- `Plates.lua` draws the minimal nameplates over Blizzard's invisible ones. `Nameplates.lua` (target power, auras and health text) and `Overhead.lua` (bars above the player and pet) attach to its bars through `ns.Plates:GetBar(plate)`, `:IsLeaving(plate)` and `:RegisterCallback(fn)`. Both must also work with minimal nameplates off, when they attach to Blizzard's plate.
+- `Plates.lua` draws the minimal nameplates over Blizzard's invisible ones. `Nameplates.lua` (target power, auras and health text) and `Overhead.lua` (bars above the player and pet) attach to its bars through `ns.Plates:GetBar(plate)`, `:IsLeaving(plate)` and `:RegisterCallback(fn)`. Both must also work with minimal nameplates off, when they attach to Blizzard's plate. `Plates.lua` also owns the nameplate font and its two sizes (target, others): any text on a nameplate gets its font from `ns.Plates:ApplyFont(fontString, size)` and re-applies it in `:RegisterFontCallback(fn)`.
 - `Frames.lua` manages other addons' frames; `Picker.lua` is the click-to-pick UI for it and reads `ns.Frames` at file load, so `Frames.lua` must come first in the TOC.
 - `Settings.lua` builds the page in the game's Settings window from `AddSection` builders, using the other modules' getters and setters.
 - `Bindings.xml` is loaded by the client without a TOC entry. It calls the global `MovieUI_Toggle*` functions; the labels are the `BINDING_*` globals in `Core.lua`.

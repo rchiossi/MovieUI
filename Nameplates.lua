@@ -18,6 +18,8 @@
 -- (ns.Plates:GetBar(plate)): the overlay is parented to that plate frame and anchored to that bar, the health text
 -- goes beside the thin bar, the aura rows go above our name, and the "auto" modes show the health text and the
 -- player's debuffs, since nothing of Blizzard's is visible. With minimal nameplates off nothing here changes.
+-- The texts use the font chosen for the nameplates (Plates.lua: ApplyFont), with minimal nameplates on or off. The
+-- health text also follows the size chosen for the target; the stack counts keep theirs, as they have to fit the icons.
 -- Secret values (WoW Forever: target health, power and auras are secret in combat): values only ever go into
 -- widget setters (StatusBar, FontString:SetFormattedText, Texture:SetTexture, Cooldown), never into Lua
 -- comparisons or arithmetic, unless issecretvalue says they are plain.
@@ -43,6 +45,7 @@ local UNIT = "target"
 local WHITE = "Interface\\Buttons\\WHITE8X8"
 local FALLBACK_LEVEL = 200
 local FALLBACK_WIDTH, FALLBACK_HEIGHT = 110, 6
+local COUNT_FONT_SIZE = 8
 local DEFAULT_POWER_COLOR = { r = 0.25, g = 0.5, b = 1 }
 
 -------------------------------------------------------------------------------
@@ -251,14 +254,6 @@ local currentName            -- our name above that bar
 local showHealthText, showDebuffs = false, false
 local lastHasPower = nil  -- last plain answer for the current target
 
-local function setFont(fs, size)
-	local font = STANDARD_TEXT_FONT or "Fonts\\FRIZQT__.TTF"
-	local ok, result = pcall(fs.SetFont, fs, font, size, "OUTLINE")
-	if (not ok or result == false) and GameFontHighlightSmall then
-		fs:SetFontObject(GameFontHighlightSmall)
-	end
-end
-
 local function createIcon(row)
 	local f = CreateFrame("Frame", nil, row)
 	f:EnableMouse(false)
@@ -289,7 +284,7 @@ local function createIcon(row)
 	textHolder:SetAllPoints()
 	textHolder:SetFrameLevel(cd:GetFrameLevel() + 2)
 	local count = textHolder:CreateFontString(nil, "OVERLAY")
-	setFont(count, 8)
+	ns.Plates:ApplyFont(count, COUNT_FONT_SIZE)
 	count:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", 2, -1)
 	count:SetJustifyH("RIGHT")
 	f.count = count
@@ -338,7 +333,7 @@ local function createFrames()
 	textHolder:SetAllPoints(overlay)
 	textHolder:SetFrameLevel(overlay:GetFrameLevel() + 5)
 	healthText = textHolder:CreateFontString(nil, "OVERLAY")
-	setFont(healthText, 9)
+	ns.Plates:ApplyFont(healthText, ns.Plates:GetTargetFontSize())
 	healthText:SetPoint("RIGHT", overlay, "RIGHT", -3, 0)
 	healthText:SetJustifyH("RIGHT")
 	healthText:Hide()
@@ -346,6 +341,16 @@ local function createFrames()
 
 	debuffRow = createRow()
 	buffRow = createRow()
+
+	-- The font or a size was changed on the settings page. Registered once: the frames are made only once.
+	ns.Plates:RegisterFontCallback(function()
+		ns.Plates:ApplyFont(healthText, ns.Plates:GetTargetFontSize())
+		for _, row in ipairs({ debuffRow, buffRow }) do
+			for _, icon in ipairs(row.icons) do
+				ns.Plates:ApplyFont(icon.count, COUNT_FONT_SIZE)
+			end
+		end
+	end)
 end
 
 -------------------------------------------------------------------------------

@@ -87,14 +87,28 @@ The "hideNames" setting (off unless asked for) sets those CVars to 0 while minim
 back what they were, the way Overhead.lua handles the friendly nameplate CVars. The player's own name
 (UnitNameOwn) is left alone.
 
+Font: ns.db.plates.font is a font's name, or "default" for the game's own (STANDARD_TEXT_FONT).
+ns.db.plates.targetFontSize is its size on the current target's plate and ns.db.plates.fontSize on all others
+(the cast text is one smaller). targetFontSize has no default: until one of the two is changed, the target's
+plate uses fontSize. All three are set on the settings page and apply at once, to the plates in use and to the
+pooled ones; a plate changes size when it becomes the target or stops being it. The font names are those of LibSharedMedia-3.0, the library other
+addons use to share their fonts: if one of them loaded it, every font in it is offered, else only the game's
+fonts in GAME_FONTS. Movie UI does not ship the library. A name that is not known (its addon is gone, or
+registers it later) or a file the client refuses is drawn in the default font, and the choice is kept.
+Nameplates.lua uses the same font through M:ApplyFont(fontString, size), M:GetTargetFontSize()
+and M:RegisterFontCallback(fn), also while minimal nameplates are off.
+
 Settings: ns.db.plates.enabled (settings page, /mui plates), ns.db.plates.hideFull (settings page,
-/mui plates full) and ns.db.plates.hideNames (settings page, /mui plates names). /mui plates status prints
-how many of the game's nameplates are ours. Sizes are read when a plate frame is created, so a changed size
-applies after /reload.
+/mui plates full), ns.db.plates.hideNames (settings page, /mui plates names) and the font above. /mui plates
+status prints how many of the game's nameplates are ours. The other sizes are read when a plate frame is
+created, so a changed one applies after /reload.
 ]]
 
 local M = {}
 ns.Plates = M
+
+M.FONT_DEFAULT = "default" -- the game's own font; not a font name
+M.MIN_FONT_SIZE, M.MAX_FONT_SIZE = 6, 20
 
 ns.defaults.plates = {
 	enabled = true,
@@ -104,7 +118,9 @@ ns.defaults.plates = {
 	width = 96,
 	healthHeight = 5,
 	castHeight = 3,
+	font = M.FONT_DEFAULT, -- or a font's name, see "Font" above
 	fontSize = 9,
+	-- targetFontSize: the size on the current target's plate; not set = fontSize
 	markSize = 14,
 }
 
@@ -264,6 +280,7 @@ local leaving = {}     -- [Blizzard plate] = true from its NAME_PLATE_UNIT_REMOV
 local leavingTimer = false
 local targetFrame      -- our frame on the current target's plate, or nil
 local callbacks = {}   -- other modules: fn(plate) / fn(nil)
+local fontCallbacks = {} -- other modules: fn() after the font or a size changed
 local changedCallback  -- set by Settings.lua: a setting changed from outside the settings page
 
 local function notify(plate)
@@ -348,16 +365,114 @@ local function reveal(unitFrame)
 end
 
 -------------------------------------------------------------------------------
--- Frames
+-- Font
 -------------------------------------------------------------------------------
 
-local function setFont(fs, size)
-	local font = STANDARD_TEXT_FONT or "Fonts\\FRIZQT__.TTF"
-	local ok, result = pcall(fs.SetFont, fs, font, size, "OUTLINE")
-	if (not ok or result == false) and GameFontHighlightSmall then
+-- The game's fonts with Latin letters (Blizzard_Fonts_Shared), under their LibSharedMedia names.
+local GAME_FONTS = {
+	["Arial Narrow"] = "Fonts\\ARIALN.TTF",
+	["Friz Quadrata TT"] = "Fonts\\FRIZQT__.TTF",
+	["Morpheus"] = "Fonts\\MORPHEUS.TTF",
+}
+
+local function defaultFont()
+	return STANDARD_TEXT_FONT or GAME_FONTS["Friz Quadrata TT"]
+end
+
+-- LibSharedMedia-3.0 if another addon loaded it, else nil.
+local function sharedMedia()
+	if type(LibStub) ~= "table" and type(LibStub) ~= "function" then
+		return nil
+	end
+	local ok, lib = pcall(LibStub, "LibSharedMedia-3.0", true)
+	return ok and type(lib) == "table" and lib or nil
+end
+
+-- [name] = file of every font there is to choose from. Not to be changed: it can be the library's own table.
+local function knownFonts()
+	local lib = sharedMedia()
+	if lib and type(lib.HashTable) == "function" then
+		local ok, fonts = pcall(lib.HashTable, lib, "font")
+		if ok and type(fonts) == "table" and next(fonts) ~= nil then
+			return fonts
+		end
+	end
+	-- These files have no Cyrillic, Korean or Chinese letters: only for clients whose own font is one of them.
+	if string.find(string.upper(defaultFont()), "FRIZQT__.TTF", 1, true) then
+		return GAME_FONTS
+	end
+	return {}
+end
+
+local function trySetFont(fs, file, size)
+	local ok, result = pcall(fs.SetFont, fs, file, size, "OUTLINE")
+	return ok and result ~= false
+end
+
+-- Puts the chosen font on a font string, or the default font if that one cannot be had.
+function M:ApplyFont(fs, size)
+	local name = self:GetFont()
+	local file = name ~= M.FONT_DEFAULT and knownFonts()[name] or nil
+	if file and trySetFont(fs, file, size) then
+		return
+	end
+	if not trySetFont(fs, defaultFont(), size) and GameFontHighlightSmall then
 		fs:SetFontObject(GameFontHighlightSmall)
 	end
 end
+
+local function fontSizeFor(f)
+	return f == targetFrame and M:GetTargetFontSize() or M:GetFontSize()
+end
+
+local function applyFonts(f)
+	local size = fontSizeFor(f)
+	f.fontSize = size
+	M:ApplyFont(f.name, size)
+	M:ApplyFont(f.level, size)
+	M:ApplyFont(f.castText, math.max(M.MIN_FONT_SIZE, size - 1))
+end
+
+-- The plate may have become the target's, or stopped being it.
+local function updateFontSize(f)
+	if f.fontSize ~= fontSizeFor(f) then
+		applyFonts(f)
+	end
+end
+
+-- The font or a size changed: every plate frame there is, then the other modules.
+local function fontChanged()
+	for _, f in pairs(byPlate) do
+		applyFonts(f)
+	end
+	for i = 1, #pool do
+		applyFonts(pool[i])
+	end
+	for i = 1, #fontCallbacks do
+		pcall(fontCallbacks[i])
+	end
+end
+
+-- An addon can register its fonts after the first plates were drawn (one that loads on demand): if the chosen
+-- font is among them, use it now.
+local watchingFonts = false
+local function watchFonts()
+	if watchingFonts then
+		return
+	end
+	local lib = sharedMedia()
+	if lib and type(lib.RegisterCallback) == "function" then
+		watchingFonts = pcall(lib.RegisterCallback, "MovieUI", "LibSharedMedia_Registered", function(_, mediaType, name)
+			if mediaType == "font" and name == M:GetFont() then
+				fontChanged()
+			end
+		end)
+	end
+end
+
+-------------------------------------------------------------------------------
+-- Frames
+-------------------------------------------------------------------------------
 
 -- A thin flat bar with a dark background 1px larger than the bar, as in Overhead.lua.
 local function createBar(parent, height)
@@ -414,10 +529,8 @@ local function createPlate()
 	f.health:SetAlpha(0)
 	f.outline = createOutline(f.health)
 
-	local fontSize = math.max(6, setting("fontSize"))
 	-- Texts belong to the plate frame, not to the health bar: the bar's alpha goes to 0 at full health.
 	f.name = f:CreateFontString(nil, "OVERLAY")
-	setFont(f.name, fontSize)
 	f.name:SetPoint("BOTTOM", f, "TOP", 0, NAME_GAP)
 	f.name:SetJustifyH("CENTER")
 	if f.name.SetWordWrap then
@@ -425,7 +538,6 @@ local function createPlate()
 	end
 
 	f.level = f:CreateFontString(nil, "OVERLAY")
-	setFont(f.level, fontSize)
 	f.level:SetPoint("LEFT", f.name, "RIGHT", LEVEL_GAP, 0)
 	f.level:Hide()
 
@@ -433,12 +545,12 @@ local function createPlate()
 	f.cast:SetStatusBarColor(CAST_COLOR[1], CAST_COLOR[2], CAST_COLOR[3])
 	f.cast:Hide()
 	f.castText = f.cast:CreateFontString(nil, "OVERLAY")
-	setFont(f.castText, math.max(6, fontSize - 1))
 	f.castText:SetPoint("TOP", f.cast, "BOTTOM", 0, -2)
 	f.castText:SetJustifyH("CENTER")
 	if f.castText.SetWordWrap then
 		f.castText:SetWordWrap(false)
 	end
+	applyFonts(f)
 
 	local markSize = math.max(6, setting("markSize"))
 	f.mark = f:CreateTexture(nil, "ARTWORK")
@@ -836,6 +948,7 @@ local function refreshPlate(f)
 	f.nameOnly = (type(bar) == "table" and not forbidden(bar) and not shown(bar)) or false
 	f.isPet = read(UnitIsUnit, f.unit, "pet") == true
 	f.outline:SetShown(f == targetFrame)
+	updateFontSize(f)
 	updateName(f)
 	updateColor(f)
 	updateHealth(f)
@@ -924,12 +1037,13 @@ end
 
 local function applyTarget(f)
 	f.outline:SetShown(f == targetFrame)
+	updateFontSize(f)
 	updateLevel(f)
 	updateHealth(f) -- the target's bar always shows
 	placeCast(f)
 end
 
--- Finds the target's plate among ours and moves the level and the outline.
+-- Finds the target's plate among ours and moves the level, the outline and the target's font size.
 local function updateTarget()
 	local f = nil
 	local okExists, exists = pcall(UnitExists, "target")
@@ -1322,6 +1436,7 @@ function M:OnEnable()
 		return -- no nameplate API on this client: stay off silently
 	end
 	registerGlobalEvents()
+	watchFonts()
 	if db().enabled then
 		start()
 	end
@@ -1390,6 +1505,92 @@ function M:SetHideNames(on)
 	ns:RunOutOfCombat(applyHideNames)
 	if changedCallback then
 		pcall(changedCallback)
+	end
+end
+
+-- The chosen font's name, or M.FONT_DEFAULT.
+function M:GetFont()
+	local name = db().font
+	if type(name) ~= "string" or name == "" then
+		return M.FONT_DEFAULT
+	end
+	return name
+end
+
+function M:SetFont(name)
+	local s = ns.db and ns.db.plates
+	if not s or type(name) ~= "string" or name == s.font then
+		return
+	end
+	s.font = name
+	fontChanged()
+end
+
+local function clampFontSize(size)
+	return math.min(M.MAX_FONT_SIZE, math.max(M.MIN_FONT_SIZE, math.floor(size + 0.5)))
+end
+
+-- The size on every plate but the target's.
+function M:GetFontSize()
+	return clampFontSize(setting("fontSize"))
+end
+
+-- The size on the target's plate.
+function M:GetTargetFontSize()
+	return clampFontSize(tonumber(db().targetFontSize) or setting("fontSize"))
+end
+
+function M:SetFontSize(size)
+	local s = ns.db and ns.db.plates
+	size = tonumber(size)
+	if not s or not size or size == s.fontSize then
+		return
+	end
+	if s.targetFontSize == nil then
+		s.targetFontSize = self:GetTargetFontSize() -- from here on the two are separate: the target's stays as it was
+	end
+	s.fontSize = size
+	fontChanged()
+end
+
+function M:SetTargetFontSize(size)
+	local s = ns.db and ns.db.plates
+	size = tonumber(size)
+	if not s or not size or size == s.targetFontSize then
+		return
+	end
+	s.targetFontSize = size
+	fontChanged()
+end
+
+-- The names to choose from, sorted, and the known ones as a set. The chosen name is always in the list, also
+-- when its font is not there.
+function M:GetFontNames()
+	local names, known = {}, {}
+	for name in pairs(knownFonts()) do
+		if type(name) == "string" then
+			known[name] = true
+			names[#names + 1] = name
+		end
+	end
+	local chosen = self:GetFont()
+	if chosen ~= M.FONT_DEFAULT and not known[chosen] then
+		names[#names + 1] = chosen
+	end
+	table.sort(names, function(a, b)
+		local la, lb = string.lower(a), string.lower(b)
+		if la ~= lb then
+			return la < lb
+		end
+		return a < b
+	end)
+	return names, known
+end
+
+-- fn(): the font or a size changed, apply it again (M:ApplyFont).
+function M:RegisterFontCallback(fn)
+	if type(fn) == "function" then
+		fontCallbacks[#fontCallbacks + 1] = fn
 	end
 end
 
