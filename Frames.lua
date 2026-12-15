@@ -29,11 +29,17 @@ still applies on top.
    the protected "active" container is a SecureHandlerStateTemplate frame with a state driver
    "[combat] combat; idle" whose _onstate snippet only ever calls self:Show() on "combat": in combat
    it is guaranteed to be shown even if our handler was late, and it never hides anything.
- * The owning addon may reparent its frame (HunterUtilities moves its pills between its strip and
-   UIParent). A hooksecurefunc on the frame's SetParent (with a recursion guard) records the new parent
-   as the one to restore later and re-asserts ours on the next frame (out of combat when protected),
-   unless the new parent is itself inside the right container. If the owner keeps doing it (more than
-   REASSERT_LIMIT times in REASSERT_WINDOW seconds) we stop for that frame and say so.
+ * The owning addon may reparent its frame. HunterUtilities, with its pills not snapped to its bar,
+   puts each pill back on UIParent whenever it lays them out: on BAG_UPDATE and UNIT_INVENTORY_CHANGED,
+   so on every shot that uses ammo. A hooksecurefunc on the frame's SetParent (with a recursion guard)
+   records the new parent as the one to restore later and re-asserts ours at once, inside the hook,
+   so the frame never shows a frame's worth at full alpha (a protected frame in combat waits for combat
+   end), unless the new parent is itself inside the right container. Moving the frame back right after
+   the owner's SetParent is safe: SetParent keeps anchors, and strata and level are carried over.
+   Event-driven moves like HunterUtilities' are bounded and we follow them forever. Only an owner that
+   fights every frame (re-asserts on more than REASSERT_LIMIT distinct frames, GetTime() being constant
+   within one, in REASSERT_WINDOW seconds) makes us leave that frame alone for GIVE_UP_SECONDS; then we
+   try again, and say so once per session.
 
 Checked against the wow-ui-source "forever" branch (1.60.1 / game type camelot):
  * Blizzard_RestrictedAddOnEnvironment (AllowLoadGameType classic, standard, camelot):
@@ -92,8 +98,9 @@ local S_REFUSED, S_GAVE_UP, S_ERROR, S_OFF = "refused", "gaveUp", "error", "off"
 
 local RETRY_INTERVAL = 2      -- seconds between looks for frames that do not exist yet
 local RETRY_WINDOW = 120      -- keep looking this long after login / the last ADDON_LOADED
-local REASSERT_LIMIT = 6      -- owner reparent fights tolerated ...
-local REASSERT_WINDOW = 10    -- ... within this many seconds
+local REASSERT_LIMIT = 30     -- distinct frames with an owner reparent fight tolerated ...
+local REASSERT_WINDOW = 2     -- ... within this many seconds (a fight every frame at 15 fps or more)
+local GIVE_UP_SECONDS = 30    -- then leave the frame alone this long before trying again
 local MAX_PATH_DEPTH = 8
 local NO_PARENT = {}          -- sentinel: the frame had no parent
 
@@ -437,8 +444,9 @@ local entries = {}       -- id -> { id, mode, addon, frame, status, detail, chec
 local frameEntry = {}    -- frame -> entry, while we hold (or want to hold) it
 local origParent = {}    -- frame -> parent its owner gave it (NO_PARENT for none)
 local hooked = {}        -- frame -> true once SetParent is hooked
-local gaveUp = {}        -- frame -> true: the owner keeps moving it back
-local reassertTimes = {} -- frame -> { GetTime(), ... }
+local gaveUp = {}        -- frame -> GetTime() until which we leave it alone: the owner fights every frame
+local gaveUpWarned = {}  -- frame -> true once the give-up message was printed
+local reassertTimes = {} -- frame -> { GetTime(), ... }, one per frame (render frame) with a re-assert
 local pendingRelease = {}-- frame -> true: put back at combat end
 local selfCall = false   -- true while we call SetParent (recursion guard for the hook)
 local listeners = {}
@@ -461,6 +469,20 @@ function M:RegisterOwnFrame(frame)
 	if frame then
 		ownUI[frame] = true
 	end
+end
+
+-- True while we leave the frame alone; clears an expired give-up.
+local function IsGivenUp(frame)
+	local untilTime = gaveUp[frame]
+	if not untilTime then
+		return false
+	end
+	if Now() < untilTime then
+		return true
+	end
+	gaveUp[frame] = nil
+	reassertTimes[frame] = nil
+	return false
 end
 
 local function RealParent(frame)
@@ -759,7 +781,7 @@ ApplyEntry = function(entry)
 
 	entry.frame = frame
 	frameEntry[frame] = entry
-	if gaveUp[frame] then
+	if IsGivenUp(frame) then
 		entry.status = S_GAVE_UP
 		return before ~= entry.status
 	end
@@ -825,10 +847,15 @@ local function RestoreFrame(frame)
 	origParent[frame] = nil
 end
 
+-- Counts render frames, not SetParent calls: GetTime() is the same throughout one frame, so an owner
+-- that reparents several times in one frame (several events in a burst) counts once.
 local function TooManyReasserts(frame)
 	local now = Now()
 	local list = reassertTimes[frame] or {}
 	reassertTimes[frame] = list
+	if list[#list] == now then
+		return false
+	end
 	local kept = {}
 	for i = 1, #list do
 		if now - list[i] <= REASSERT_WINDOW then
@@ -845,7 +872,7 @@ OnOwnerSetParent = function(frame, newParent)
 		return
 	end
 	local entry = frameEntry[frame]
-	if not entry or entries[entry.id] ~= entry or gaveUp[frame] then
+	if not entry or entries[entry.id] ~= entry then
 		return
 	end
 	if containerSet[newParent] then
@@ -853,31 +880,42 @@ OnOwnerSetParent = function(frame, newParent)
 	end
 	-- The owner's choice: this is where "Leave alone" will put it back.
 	origParent[frame] = (newParent == nil) and NO_PARENT or newParent
+	if IsGivenUp(frame) then
+		return
+	end
 	local target = DesiredContainer(entry, frame)
 	if newParent ~= nil and IsUnder(newParent, target) then
 		return -- still governed through its new parent
 	end
 	if TooManyReasserts(frame) then
-		gaveUp[frame] = true
+		gaveUp[frame] = Now() + GIVE_UP_SECONDS
+		reassertTimes[frame] = nil
 		entry.status = S_GAVE_UP
-		ns:Print(string.format("%s keeps moving %s back, so Movie UI stopped managing it for this session. "
-			.. "Managing the frame it moves into instead usually works.", entry.addon or "Its addon", entry.id))
-		Notify(entry.id)
-		return
-	end
-	if entry.reassertPending then
-		return
-	end
-	entry.reassertPending = true
-	-- Next frame: let the owner finish its own layout code first.
-	After(0, function()
-		entry.reassertPending = nil
-		if active and IsEnabled() and entries[entry.id] == entry then
-			if ApplyEntry(entry) then
-				Notify(entry.id)
+		if not gaveUpWarned[frame] then
+			gaveUpWarned[frame] = true
+			local hint = ""
+			if newParent ~= nil and newParent ~= UIParent then
+				hint = " Managing the frame it moves into instead usually works."
 			end
+			ns:Print(string.format("%s moves %s back every frame, so Movie UI leaves it alone for %d seconds "
+				.. "at a time.%s", entry.addon or "Its addon", entry.id, GIVE_UP_SECONDS, hint))
 		end
-	end)
+		Notify(entry.id)
+		-- Try again once the pause is over, even if the owner has stopped moving it meanwhile.
+		After(GIVE_UP_SECONDS + 0.1, function()
+			if active and IsEnabled() and entries[entry.id] == entry and not IsGivenUp(frame) then
+				if ApplyEntry(entry) then
+					Notify(entry.id)
+				end
+			end
+		end)
+		return
+	end
+	-- At once, inside the hook: on the next frame the frame would already have been drawn once
+	-- under the owner's parent at full alpha. A protected frame in combat is queued by ApplyEntry.
+	if ApplyEntry(entry) then
+		Notify(entry.id)
+	end
 end
 
 -------------------------------------------------------------------------------
@@ -936,7 +974,7 @@ local function ReconcileAll()
 	end
 	local changed = false
 	for _, entry in pairs(entries) do
-		if entry.frame and entry.checked and not gaveUp[entry.frame] then
+		if entry.frame and entry.checked and not IsGivenUp(entry.frame) then
 			if ApplyEntry(entry) then
 				changed = true
 			end
@@ -988,6 +1026,7 @@ function M:Set(id, mode, info)
 	entry.addon = entry.addon or GuessAddOn(id)
 	if entry.frame then
 		gaveUp[entry.frame] = nil
+		gaveUpWarned[entry.frame] = nil
 		reassertTimes[entry.frame] = nil
 	end
 	ApplyEntry(entry)
@@ -1019,6 +1058,7 @@ function M:Release(id)
 	if frame and frameEntry[frame] == entry then
 		frameEntry[frame] = nil
 		gaveUp[frame] = nil
+		gaveUpWarned[frame] = nil
 		reassertTimes[frame] = nil
 		RestoreFrame(frame)
 		if pendingRelease[frame] then
@@ -1101,7 +1141,8 @@ function M:GetStatusText(id)
 		return "not managed: " .. tostring(entry.detail)
 	end
 	if status == S_GAVE_UP then
-		return "stopped: " .. (entry.addon or "its addon") .. " keeps moving it back (until /reload)"
+		return "paused: " .. (entry.addon or "its addon") .. " moves it back every frame (retried every "
+			.. GIVE_UP_SECONDS .. " seconds)"
 	end
 	if status == S_ERROR then
 		return "error: " .. tostring(entry.detail)
@@ -1322,7 +1363,7 @@ function M:PrintResult(id, mode, status, detail)
 	elseif status == S_REFUSED then
 		ns:Print("Can't manage " .. id .. ": " .. tostring(detail) .. ".")
 	elseif status == S_GAVE_UP then
-		ns:Print(label .. ": saved, but its addon keeps moving it back.")
+		ns:Print(label .. ": saved, but its addon moves it back every frame.")
 	else
 		ns:Print(label .. ": " .. tostring(detail or status))
 	end
