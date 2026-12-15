@@ -1,21 +1,25 @@
 local ADDON, ns = ...
 
---[[ BarPlacement.lua : where action bars 1 and 2 sit while Movie UI is on, and the background behind them.
+--[[ BarPlacement.lua : where action bars 1, 2 and the pet bar sit while Movie UI is on, and the background
+behind them.
 
  * Placement ("Place the action bars", ns.db.placeBars, on by default): bar 1 (MainActionBar) is centred
    horizontally with its bottom edge DEFAULT_HEIGHT of the screen height above the bottom; bar 2
-   (MultiBarBottomLeft) sits on top of it, GAP apart, and moves with it until bar 2 itself is moved. Moved
-   bars keep their own spot: ns.db.barPositions[bar name] = { x, y }, x from the screen's centre to the
-   bar's centre, y from the screen's bottom to the bar's bottom, in UIParent units.
+   (MultiBarBottomLeft) sits on top of it, GAP apart, and the pet bar (PetActionBar) on top of bar 2. A bar
+   that was never moved stacks on the nearest bar below it that is shown (the pet bar goes on bar 1 while
+   bar 2 is switched off in the game's settings), and moves with it. Moved bars keep their own spot:
+   ns.db.barPositions[bar name] = { x, y }, x from the screen's centre to the bar's centre, y from the
+   screen's bottom to the bar's bottom, in UIParent units.
  * Moving: /mui move or "Move the action bars" on the settings page. Our own mover frames lie over the bars
    (DIALOG strata, so a click never reaches an action button); dragging one drags its bar, right click puts
    that bar back in its default spot. Not in combat; combat starting ends it and keeps what was dropped.
- * Background: one black frame of ours behind each bar, PAD bigger on every side (so two stacked bars, GAP
+ * Background: one black frame of ours behind each bar, PAD bigger on every side (so stacked bars, GAP
    apart, get backgrounds that just touch). Its opacity is ns.db.barBackdrop (0 hides it); it fades in and out
-   with the bars (ns.ActionBars:AddFollower) and is shown only while its bar is.
+   with the bars (ns.ActionBars:AddFollower) and is shown only while its bar is (the pet bar's only while
+   you have a pet, and never while its option keeps it hidden: ActionBars.lua calls P:OnBarsChanged).
 
 How the bars are moved, checked against the wow-ui-source "forever" branch (1.60.1 / game type camelot):
- * Both bars are Edit Mode systems. EditModeSystemMixin:OnSystemLoad replaces their SetPoint and
+ * All three bars are Edit Mode systems. EditModeSystemMixin:OnSystemLoad replaces their SetPoint and
    ClearAllPoints with Lua overrides that also record frame snapping and call
    EditModeManagerFrame:OnEditModeSystemAnchorChanged. Calling those from addon code would run that Edit Mode
    code tainted, so we only ever call the frame type's own C methods (RawSetPoint / RawClearAllPoints, taken
@@ -38,10 +42,12 @@ How the bars are moved, checked against the wow-ui-source "forever" branch (1.60
    regions, and Blizzard reading a field of ours there would taint its layout code. It is a frame of ours
    under UIParent, anchored to the bar (anchoring to a protected frame is fine; only the reverse is
    restricted), one frame level below it in the same strata. Its shown state follows the bar's OnShow /
-   OnHide (HookScript).
+   OnHide (HookScript), which also restack the bars above.
 
-Known limits: other frames that Edit Mode snapped to bar 1 or 2 move with it. Spell flyouts keep the
-direction Blizzard chose for the bar's Edit Mode position.
+Known limits: other frames that Edit Mode snapped to one of the bars move with it. The pet bar gets a handle only
+while it is shown, so with a pet out. A bar that shows or hides in combat (the pet bar when a pet is
+summoned) is restacked when combat ends; until then the bars above it keep their place. Spell flyouts
+keep the direction Blizzard chose for the bar's Edit Mode position.
 ]]
 
 local P = {}
@@ -51,8 +57,8 @@ ns.defaults.placeBars = true
 ns.defaults.barBackdrop = 0.5 -- 0..1, 0 = no background
 ns.defaults.barPositions = {}
 
-local BARS = { "MainActionBar", "MultiBarBottomLeft" } -- in this order: bar 2 stacks on bar 1
-local LABELS = { "Action bar 1", "Action bar 2" }
+local BARS = { "MainActionBar", "MultiBarBottomLeft", "PetActionBar" } -- bottom to top: each stacks on the one before
+local LABELS = { "Action bar 1", "Action bar 2", "Pet bar" }
 local DEFAULT_HEIGHT = 0.10 -- bar 1's bottom edge, as a share of the screen height
 local PAD = 4               -- background margin around a bar
 local GAP = 2 * PAD         -- between stacked bars, so their backgrounds just touch
@@ -61,7 +67,7 @@ local frameMethods = getmetatable(CreateFrame("Frame")).__index
 local RawSetPoint = frameMethods.SetPoint
 local RawClearAllPoints = frameMethods.ClearAllPoints
 
-local entries = {}     -- { bar, key, index, label, blizz, backdrop, mover }, in BARS order
+local entries = {}     -- { bar, key, slot, label, blizz, backdrop, mover }, in BARS order (slot = index here)
 local byBar = {}       -- [bar] = entry
 local editMode = false -- Edit Mode is open: the bars are Blizzard's
 local unlocked = false -- the movers are shown
@@ -103,13 +109,29 @@ local function Placing()
 	return ns:IsEnabled() and ns.db ~= nil and ns.db.placeBars and not editMode
 end
 
--- The saved spot of the entry, its default, or nil for bar 2 stacked on bar 1.
+-- Shown, and not kept hidden for good by ActionBars.lua (the pet bar with its option off).
+local function Shown(entry)
+	local bar = entry.bar
+	return readable(bar:IsShown()) ~= false and bar:GetParent() ~= ns.hiddenParent
+end
+
+-- The bar a never-moved entry stacks on: the nearest shown one below it, else the one right below.
+local function Below(entry)
+	for i = entry.slot - 1, 1, -1 do
+		if Shown(entries[i]) then
+			return entries[i]
+		end
+	end
+	return entries[entry.slot - 1]
+end
+
+-- The saved spot of the entry, its default, or nil for an entry stacked on the bar below.
 local function Position(entry)
 	local saved = ns.db.barPositions and ns.db.barPositions[entry.key]
 	if type(saved) == "table" and type(saved.x) == "number" and type(saved.y) == "number" then
 		return saved
 	end
-	if entry.index ~= 1 and entries[1] and entries[1].index == 1 then
+	if entry.slot > 1 then
 		return nil
 	end
 	local height = readable(UIParent:GetHeight()) or 768
@@ -146,7 +168,7 @@ local function Anchor(entry)
 		if pos then
 			RawSetPoint(bar, "BOTTOM", UIParent, "BOTTOM", pos.x / ratio, pos.y / ratio)
 		else
-			RawSetPoint(bar, "BOTTOM", entries[1].bar, "TOP", 0, GAP / ratio)
+			RawSetPoint(bar, "BOTTOM", Below(entry).bar, "TOP", 0, GAP / ratio)
 		end
 	end)
 	applying = false
@@ -252,7 +274,7 @@ local function UpdateBackdrops()
 			if level then
 				frame:SetFrameLevel(math.max(0, level - 1))
 			end
-			frame:SetShown(ns:IsEnabled() and opacity > 0 and readable(bar:IsShown()) ~= false)
+			frame:SetShown(ns:IsEnabled() and opacity > 0 and Shown(entry))
 		end
 	end
 end
@@ -410,8 +432,8 @@ local function BuildPanel()
 		text:SetFont(STANDARD_TEXT_FONT, 12, "")
 	end
 	text:SetPoint("TOP", 0, -12)
-	text:SetText("Drag the action bars. Right click one to put it back.")
-	local reset = MakeButton(panel, "Reset both", 120)
+	text:SetText("Drag the bars to move them. Right click one to put it back.")
+	local reset = MakeButton(panel, "Reset all", 120)
 	reset:SetPoint("BOTTOMRIGHT", panel, "BOTTOM", -6, 12)
 	reset:SetScript("OnClick", function()
 		P:ResetPositions()
@@ -497,7 +519,7 @@ function P:Unlock()
 	for _, entry in ipairs(entries) do
 		entry.mover = entry.mover or MakeMover(entry)
 		PlaceMover(entry)
-		entry.mover:SetShown(readable(entry.bar:IsShown()) ~= false)
+		entry.mover:SetShown(Shown(entry))
 	end
 	if not panel then
 		BuildPanel()
@@ -553,19 +575,42 @@ end
 -------------------------------------------------------------------------------
 -- Enable / disable
 -------------------------------------------------------------------------------
+-- A bar was shown or hidden (by Blizzard, or by ActionBars.lua for the pet bar option): its background
+-- follows, the bars above it restack, and while moving its handle follows.
+local function OnBarsChanged()
+	UpdateBackdrops()
+	if not ns:IsEnabled() then
+		return
+	end
+	if Placing() then
+		QueueSync()
+	end
+	if unlocked and not InCombatLockdown() then
+		for _, entry in ipairs(entries) do
+			if entry.mover and dragging ~= entry then
+				entry.mover:SetShown(Shown(entry))
+			end
+		end
+	end
+end
+
+function P:OnBarsChanged()
+	OnBarsChanged()
+end
+
 local function Collect()
 	for i, name in ipairs(BARS) do
 		local bar = _G[name]
 		if bar and not byBar[bar] and bar.GetPoint and bar.GetNumPoints
 			and type(bar.SetPoint) == "function" and type(bar.ClearAllPoints) == "function" then
-			local entry = { bar = bar, key = name, index = i, label = LABELS[i] }
+			local entry = { bar = bar, key = name, slot = #entries + 1, label = LABELS[i] }
 			entries[#entries + 1] = entry
 			byBar[bar] = entry
 			hooksecurefunc(bar, "SetPoint", OnSetPoint)
 			hooksecurefunc(bar, "ClearAllPoints", OnClearAllPoints)
 			if bar.HookScript then
-				bar:HookScript("OnShow", UpdateBackdrops)
-				bar:HookScript("OnHide", UpdateBackdrops)
+				bar:HookScript("OnShow", OnBarsChanged)
+				bar:HookScript("OnHide", OnBarsChanged)
 			end
 			entry.backdrop = MakeBackdrop(entry)
 			if ns.Frames and ns.Frames.RegisterOwnFrame then
@@ -648,12 +693,12 @@ end
 ns:RegisterSlash("move", function(rest)
 	if string.lower(rest or "") == "reset" then
 		P:ResetPositions()
-		ns:Print("Action bars 1 and 2 are back in their default spot.")
+		ns:Print("Action bars 1, 2 and the pet bar are back in their default spot.")
 	elseif unlocked then
 		Lock()
 	else
 		P:Unlock()
 	end
-end, "drag action bars 1 and 2 to a new spot (again to finish); \"reset\" puts them back")
+end, "drag action bars 1, 2 and the pet bar to a new spot (again to finish); \"reset\" puts them back")
 
 ns:RegisterModule("BarPlacement", P)

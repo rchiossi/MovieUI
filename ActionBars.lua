@@ -6,13 +6,18 @@ local ADDON, ns = ...
 --    ns.db.actionBars ("active", "hidden" or "shown", see ns:ShouldShow) can keep
 --    them hidden or shown instead. Edit Mode, dragging a spell and quick keybind
 --    mode show them whatever the setting.
---  * Every other action bar (bars 3-8, and optionally stance and pet bar) is
+--  * The pet bar (PetActionBar) is treated like bars 1 and 2 (same skin, same fade)
+--    while ns.db.showPetBar is on. Blizzard still shows and hides it with the pet.
+--    Off, it is hidden for good like the bars below. Switching the option moves it
+--    between the two at once, out of combat (M:SetPetBarShown).
+--  * Every other action bar (bars 3-8, and optionally the stance bar) is
 --    hidden for good by reparenting it to ns.hiddenParent.
 --  * Override/vehicle bar, possess bar, extra action button and zone ability
 --    are left alone.
---  * Where bars 1 and 2 sit on screen, and the background behind them, is
---    BarPlacement.lua. Its background frames fade with the bars: M:AddFollower.
---  * Switched off (master switch, M:OnDisable): bars 1 and 2 back at alpha 1 with
+--  * Where bars 1, 2 and the pet bar sit on screen, and the background behind
+--    them, is BarPlacement.lua. Its background frames fade with the bars
+--    (M:AddFollower), and it hears when the pet bar is hidden or given back.
+--  * Switched off (master switch, M:OnDisable): bars 1, 2 and pet back at alpha 1 with
 --    their mouse state, the skin undone, every other bar back under the parent
 --    Blizzard gave it. Undoing the skin only needs the alpha back: Blizzard_ActionBar
 --    never calls SetAlpha on the regions we skin (it shows/hides them with
@@ -29,11 +34,12 @@ ns.ActionBars = M
 ns.defaults.actionBars = ns.SHOW_ACTIVE -- bars 1 and 2
 ns.defaults.showCount = false
 ns.defaults.hideStanceBar = true
-ns.defaults.hidePetBar = true
+ns.defaults.showPetBar = true -- the pet bar with bars 1 and 2 (off: always hidden)
 
 local VISIBLE_BARS = {
 	{ bar = "MainActionBar", buttonPrefix = "ActionButton" },
 	{ bar = "MultiBarBottomLeft", buttonPrefix = "MultiBarBottomLeftButton" },
+	{ bar = "PetActionBar", buttonPrefix = "PetActionButton" }, -- 10 buttons
 }
 local NUM_BUTTONS = 12
 
@@ -56,7 +62,8 @@ local barKnown = {}      -- [bar] = true once collected
 local regionAlpha = {}   -- [region] = alpha it had before the skin changed it
 local arrowMouse = {}    -- [page arrow] = mouse state before we disabled it
 local origParent = {}    -- [hidden bar] = { parent, strata, level } Blizzard gave it
-local followers = {}     -- our own frames that fade in and out with bars 1 and 2
+local releasedBars = {}  -- [frame] = true, taken out of hiddenBars by an option: give it back
+local followers = {}     -- our own frames that fade in and out with the bars
 
 -------------------------------------------------------------------------------
 -- Helpers
@@ -173,6 +180,11 @@ local function SkinBar(bar)
 		HideRegion(bar.EndCaps.RightEndCap)
 	end
 	HideRegion(bar.ActionBarPageNumber)  -- page number and up/down arrows
+	if type(bar.BackgroundArtTextures) == "table" then -- pet bar art (shown with SetShown)
+		for _, texture in ipairs(bar.BackgroundArtTextures) do
+			HideRegion(texture)
+		end
+	end
 	SkinDividers(bar)
 end
 
@@ -198,6 +210,7 @@ local function SetupSkin()
 			-- re-apply the alpha after anything that may reset them.
 			TryHook(button, "UpdateButtonArt", SkinButton)
 			TryHook(button, "UpdateHotkeys", HideHotKey)
+			TryHook(button, "SetHotkeys", HideHotKey) -- pet buttons
 			TryHook(button, "Update", SkinButton)
 			TryHook(button, "UpdateCount", SkinCount)
 		end
@@ -268,7 +281,7 @@ local function SyncPageArrows()
 end
 
 -------------------------------------------------------------------------------
--- Visibility of bars 1 and 2
+-- Visibility of bars 1, 2 and the pet bar
 -------------------------------------------------------------------------------
 local function Refresh(duration)
 	if not ns:IsEnabled() then
@@ -302,13 +315,13 @@ function M:GetMode()
 	return ns.db.actionBars
 end
 
--- Shows bars 1 and 2 whatever the setting while reason is on (BarPlacement.lua: moving them).
+-- Shows bars 1, 2 and the pet bar whatever the setting while reason is on (BarPlacement.lua: moving them).
 function M:SetForceShow(reason, on)
 	SetForce(reason, on)
 end
 
--- frame (one of Movie UI's own, never a Blizzard frame) fades in and out with bars 1 and 2
--- while switched on. Switched off it is left alone: its owner hides it.
+-- frame (one of Movie UI's own, never a Blizzard frame) fades in and out with bars 1, 2 and
+-- the pet bar while switched on. Switched off it is left alone: its owner hides it.
 function M:AddFollower(frame)
 	if not frame or not frame.SetAlpha then
 		return
@@ -377,6 +390,17 @@ local function SyncHiddenBars()
 			origParent[frame] = nil
 		end
 	end
+	-- Bars an option took out of the hidden set (the pet bar): back under Blizzard's parent.
+	for frame in pairs(releasedBars) do
+		releasedBars[frame] = nil -- clearing an existing key during pairs is allowed
+		if not hiddenBars[frame] and frame:GetParent() == ns.hiddenParent then
+			RestoreParent(frame, origParent[frame])
+			origParent[frame] = nil
+		end
+	end
+	if ns.BarPlacement and ns.BarPlacement.OnBarsChanged then
+		ns.BarPlacement:OnBarsChanged()
+	end
 end
 
 local function OnHiddenBarReparented(frame, parent)
@@ -395,6 +419,35 @@ local function AddHiddenBar(name)
 		hookedParent[frame] = true
 		-- Safety net if Blizzard ever moves it back to UIParent or a container.
 		hooksecurefunc(frame, "SetParent", OnHiddenBarReparented)
+	end
+end
+
+-- The pet bar with bars 1 and 2 (true) or always hidden (false).
+local function ApplyPetBarOption()
+	local pet = PetActionBar
+	if not pet then
+		return
+	end
+	if ns.db.showPetBar then
+		if hiddenBars[pet] then
+			hiddenBars[pet] = nil
+			releasedBars[pet] = true
+		end
+	else
+		releasedBars[pet] = nil
+		AddHiddenBar("PetActionBar")
+	end
+end
+
+function M:IsPetBarShown()
+	return ns.db.showPetBar and true or false
+end
+
+function M:SetPetBarShown(on)
+	ns.db.showPetBar = on and true or false
+	ApplyPetBarOption()
+	if ns:IsEnabled() then
+		ns:RunOutOfCombat(SyncHiddenBars)
 	end
 end
 
@@ -432,6 +485,8 @@ local function WatchForceShowReasons()
 	-- Dragging a spell/item/macro: show the bars so it can be dropped on them.
 	ns:RegisterEvent("ACTIONBAR_SHOWGRID", function() SetForce("grid", true) end)
 	ns:RegisterEvent("ACTIONBAR_HIDEGRID", function() SetForce("grid", false) end)
+	ns:RegisterEvent("PET_BAR_SHOWGRID", function() SetForce("petgrid", true) end)
+	ns:RegisterEvent("PET_BAR_HIDEGRID", function() SetForce("petgrid", false) end)
 
 	-- Edit Mode: show the bars so they can be placed.
 	if EventRegistry and type(EventRegistry.RegisterCallback) == "function" then
@@ -471,9 +526,7 @@ function M:OnEnable()
 	if ns.db.hideStanceBar then
 		AddHiddenBar("StanceBar")
 	end
-	if ns.db.hidePetBar then
-		AddHiddenBar("PetActionBar")
-	end
+	ApplyPetBarOption()
 
 	ns:RunOutOfCombat(SyncHiddenBars)
 	ns:RunOutOfCombat(SyncPageArrows)

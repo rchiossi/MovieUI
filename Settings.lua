@@ -48,8 +48,9 @@ How it is built, checked against the wow-ui-source "forever" branch (1.60.1 / ga
 "When to show" section (ActionBars.lua, DamageMeter.lua, FishingBar.lua): one dropdown per element, built like
 the managed frame rows below, backed by the module's GetMode / SetMode.
 
-"Action bar placement" section (BarPlacement.lua): a checkbox, two buttons that are its children (built like
-"Add a frame" below) and a percent slider for the background opacity, built like the overhead height slider.
+"Action bar placement" section (BarPlacement.lua): the pet bar checkbox (ActionBars.lua), the placement checkbox,
+two buttons that are its children (built like "Add a frame" below) and a percent slider for the background
+opacity, built like the overhead height slider.
 
 "Nameplates" section (Plates.lua): three checkboxes built the same way, the second and third children of the
 first, then a dropdown for the font and two sliders for its size, on the target and on the others. Those are not
@@ -142,8 +143,8 @@ AddSection(function(newCategory, layout)
 	end
 
 	AddRow(ns.ActionBars, "MOVIEUI_SHOW_ACTION_BARS", "Action bars 1 and 2",
-		"When your skills are on screen. Their key bindings work while they are hidden."
-		.. "\n\nDragging a spell, Edit Mode and quick keybind mode always show them.", "action bar", "skill")
+		"When your skills are on screen, and the pet bar with them. Their key bindings work while they are hidden."
+		.. "\n\nDragging a spell, Edit Mode and quick keybind mode always show them.", "action bar", "skill", "pet")
 	AddRow(ns.DamageMeter, "MOVIEUI_SHOW_DAMAGE_METER", "Damage meter",
 		"The game's built-in damage meter. It keeps counting while it is hidden."
 		.. "\n\nThe meter's own options still apply: it has to be switched on in the game, and its visibility in Edit Mode can hide it too.",
@@ -166,8 +167,9 @@ AddSection(function(newCategory, layout)
 	return added
 end)
 
--- Where action bars 1 and 2 sit and the background behind them (BarPlacement.lua): the placement checkbox,
--- the move and reset buttons (children of the checkbox) and the background opacity slider, in percent.
+-- Where action bars 1, 2 and the pet bar sit and the background behind them (BarPlacement.lua): the pet bar
+-- checkbox (ActionBars.lua), the placement checkbox, the move and reset buttons (children of the placement
+-- checkbox) and the background opacity slider, in percent.
 AddSection(function(newCategory, layout)
 	local Placement = ns.BarPlacement
 	if not Placement or type(Settings.RegisterProxySetting) ~= "function"
@@ -175,6 +177,30 @@ AddSection(function(newCategory, layout)
 		return 0
 	end
 	local varType = Settings.VarType or {}
+
+	local petCheckbox
+	local ActionBars = ns.ActionBars
+	if ActionBars then
+		local okPet, petSetting = pcall(Settings.RegisterProxySetting, newCategory, "MOVIEUI_SHOW_PET_BAR",
+			varType.Boolean or "boolean", "Pet bar", true,
+			function()
+				return ActionBars:IsPetBarShown()
+			end,
+			function(value)
+				ActionBars:SetPetBarShown(value)
+			end)
+		if okPet and petSetting then
+			local okPetInit, initializer = pcall(Settings.CreateCheckboxInitializer, petSetting, nil,
+				"Shows the pet bar on top of action bar 2 while you have a pet, with the same look and the same rule as action bars 1 and 2."
+				.. "\n\nSwitch this off to keep the pet bar hidden; its key bindings still work. In combat the change waits until combat ends.")
+			if okPetInit and initializer then
+				if type(initializer.AddSearchTags) == "function" then
+					initializer:AddSearchTags("pet", "action bar")
+				end
+				petCheckbox = initializer
+			end
+		end
+	end
 
 	local ok, placeSetting = pcall(Settings.RegisterProxySetting, newCategory, "MOVIEUI_PLACE_BARS",
 		varType.Boolean or "boolean", "Place the action bars", true,
@@ -188,7 +214,7 @@ AddSection(function(newCategory, layout)
 		return 0
 	end
 	local okInit, checkbox = pcall(Settings.CreateCheckboxInitializer, placeSetting, nil,
-		"Movie UI puts action bars 1 and 2 where you want them: by default centred, bar 2 on top of bar 1, a tenth of the screen up from the bottom."
+		"Movie UI puts action bars 1, 2 and the pet bar where you want them: by default centred, a tenth of the screen up from the bottom, with bar 2 on top of bar 1 and the pet bar on top of bar 2."
 		.. "\n\nSwitch this off to leave them where Edit Mode puts them. Edit Mode always shows and saves the game's own layout, which is also used while Movie UI is switched off.")
 	if not okInit or not checkbox then
 		return 0
@@ -197,7 +223,11 @@ AddSection(function(newCategory, layout)
 	local added = 0
 	if type(CreateSettingsListSectionHeaderInitializer) == "function" then
 		layout:AddInitializer(CreateSettingsListSectionHeaderInitializer("Action bar placement",
-			"Where action bars 1 and 2 sit while Movie UI is on, and the background behind them."))
+			"Where action bars 1, 2 and the pet bar sit while Movie UI is on, and the background behind them."))
+		added = added + 1
+	end
+	if petCheckbox then
+		layout:AddInitializer(petCheckbox)
 		added = added + 1
 	end
 	if type(checkbox.AddSearchTags) == "function" then
@@ -222,11 +252,11 @@ AddSection(function(newCategory, layout)
 		end
 		AddButton("Move the action bars", "Move", function()
 			Placement:Unlock()
-		end, "Closes this window and shows the action bars with a handle on each: drag one to move it, right click it to put it back. Also /mui move."
-			.. "\n\nBar 2 moves with bar 1 until you move bar 2 itself.")
+		end, "Closes this window and shows the bars with a handle on each: drag one to move it, right click it to put it back. Also /mui move."
+			.. "\n\nA bar you haven't moved stays on top of the one below it and moves with it. The pet bar has a handle only while your pet is out.")
 		AddButton("Default spot", "Reset", function()
 			Placement:ResetPositions()
-		end, "Puts both bars back: centred, bar 2 on top of bar 1, a tenth of the screen up from the bottom.")
+		end, "Puts all three bars back: centred, a tenth of the screen up from the bottom, stacked bar 1, bar 2, pet bar.")
 	end
 
 	if type(Settings.CreateSliderInitializer) == "function" and type(Settings.CreateSliderOptions) == "function" then
@@ -248,7 +278,7 @@ AddSection(function(newCategory, layout)
 					end)
 				end
 				return Settings.CreateSliderInitializer(opacitySetting, options,
-					"How dark the black background behind action bars 1 and 2 is. It fades in and out with the bars. 0% shows no background.")
+					"How dark the black background behind action bars 1, 2 and the pet bar is. It fades in and out with the bars. 0% shows no background.")
 			end)
 			if okSlider and slider then
 				if type(slider.AddSearchTags) == "function" then
