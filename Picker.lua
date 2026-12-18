@@ -11,7 +11,9 @@ walk UIParent's descendants (visible ones, up to MAX_DEPTH levels, addons' frame
 every frame whose rectangle contains the cursor: frame:IsMouseOver() is a geometry test
 (SimpleScriptRegionAPIDocumentation: SecretWhenAnchoringSecret, no mouse-enable requirement), so the
 full-screen overlay that swallows the click does not disturb it. A secret answer counts as "no".
-The game's own frames are left out of the list (they can never be managed). Candidates are an addon's
+Only frames that can be managed are listed (Frames:Inspect says ok): the game's own, Movie UI's and
+any frame Inspect refuses are left out rather than shown with the reason. A nameless frame is replaced
+by its nearest named parent, or left out if that can't be managed either. Candidates are an addon's
 top-level frames first, smallest first; the mouse wheel cycles through them. The scan runs only while
 picking, at most every SCAN_INTERVAL seconds and only when the cursor moved (or every RESCAN seconds,
 for frames that move by themselves).
@@ -136,18 +138,6 @@ local function IsTopLevel(frame)
 	return Query(frame, "GetParent") == UIParent or Frames:GetEntryForFrame(frame) ~= nil
 end
 
--- Frames nobody can pick: the game's own, Movie UI's, the Settings window. Not shown at all.
-local function IsNoise(info, frame)
-	if info.internal or info.blizzard then
-		return true
-	end
-	local fallback = info.fallbackInfo
-	if fallback and (fallback.internal or fallback.blizzard) then
-		return true
-	end
-	return Frames:IsBlizzardFrame(frame) and true or false
-end
-
 -- The game's own frames come first in UIParent's child list and there are thousands of them, so a
 -- single budget ran out before any addon's frame was reached. Each of UIParent's visible children is
 -- sorted once into "the game's" or "an addon's"; addon subtrees are walked first, with their own budget.
@@ -184,9 +174,9 @@ local function Scan()
 	end
 	stats.game = math.min(visits, limit)
 
-	-- Rank 1: an addon's top-level frame. 2: a named frame deeper inside one. 3: an addon's frame
-	-- that can't be managed (shown last, with the reason). A frame with no name of its own stands in
-	-- for its nearest named parent. Smallest first within a rank.
+	-- Only frames that can be managed are listed. Rank 1: an addon's top-level frame. 2: a named frame
+	-- deeper inside one. A frame with no name of its own stands in for its nearest named parent; one
+	-- with neither is left out. Smallest first within a rank.
 	local list, areas, rank = {}, {}, {}
 	local function Add(frame, r)
 		if rank[frame] then
@@ -207,8 +197,6 @@ local function Scan()
 				Add(frame, IsTopLevel(frame) and 1 or 2)
 			elseif info.fallbackInfo and info.fallbackInfo.ok then
 				Add(info.fallback, IsTopLevel(info.fallback) and 1 or 2)
-			elseif not IsNoise(info, frame) then
-				Add(frame, 3)
 			end
 		end
 	end
@@ -246,7 +234,7 @@ local function UpdateDisplay()
 		highlight:Hide()
 		tipTitle:SetText("Movie UI: pick a frame")
 		tipBody:SetText((lastNote and (Colored(lastNote, 0.4, 0.8, 1) .. "\n") or "")
-			.. "Nothing from another addon here. Point at an addon's bar or window.\n"
+			.. "Nothing here that can be managed. Point at another addon's bar or window.\n"
 			.. Colored("Left click: choose   Wheel: cycle   Right click / Esc: done", 0.6, 0.6, 0.6) .. "\n"
 			.. Colored(string.format("Searched %d addon frames%s and %d game frames.", stats.addon,
 				stats.addonFull and " (limit reached)" or "", stats.game), 0.45, 0.45, 0.45))
@@ -267,24 +255,12 @@ local function UpdateDisplay()
 		local info = Inspect(frame)
 		local name = info.id or Query(frame, "GetDebugName") or "(anonymous frame)"
 		tipTitle:SetText(string.format("%s  %s", tostring(name), Colored(string.format("[%d/%d]", index, #candidates), 0.6, 0.6, 0.6)))
-		local lines = {}
-		if info.ok then
-			local managedId, mode = Frames:GetEntryForFrame(frame)
-			lines[#lines + 1] = "Addon: " .. tostring(info.addon)
-			if managedId then
-				lines[#lines + 1] = Colored("Managed: " .. tostring(Frames.MODE_LABELS[mode]), 0.4, 0.8, 1)
-			end
-			lines[#lines + 1] = Colored("Can be managed. Left click to choose.", 0.3, 1, 0.3)
-		elseif info.fallbackInfo and info.fallbackInfo.ok then
-			lines[#lines + 1] = Colored("Can't be remembered: " .. tostring(info.reason) .. ".", 1, 0.82, 0)
-			lines[#lines + 1] = Colored("Left click uses its nearest named parent: " .. tostring(info.fallbackInfo.id), 1, 0.82, 0)
-		else
-			if info.addon then
-				lines[#lines + 1] = "Addon: " .. tostring(info.addon)
-			end
-			lines[#lines + 1] = Colored("Can't be managed: " .. tostring(info.reason) .. ".", 1, 0.3, 0.3)
+		local lines = { "Addon: " .. tostring(info.addon) }
+		local managedId, mode = Frames:GetEntryForFrame(frame)
+		if managedId then
+			lines[#lines + 1] = Colored("Managed: " .. tostring(Frames.MODE_LABELS[mode]), 0.4, 0.8, 1)
 		end
-		lines[#lines + 1] = Colored("Wheel: cycle   Right click / Esc: done", 0.6, 0.6, 0.6)
+		lines[#lines + 1] = Colored("Left click: choose   Wheel: cycle   Right click / Esc: done", 0.6, 0.6, 0.6)
 		tipBody:SetText(table.concat(lines, "\n"))
 	end
 	tip:SetHeight((tipTitle:GetStringHeight() or 14) + (tipBody:GetStringHeight() or 14) + 18)
@@ -459,15 +435,8 @@ local function ChooseCurrent()
 		return
 	end
 	local info = Inspect(frame)
-	if not info.ok then
-		local fallback = info.fallbackInfo
-		if fallback and fallback.ok then
-			ns:Print(string.format("That frame has no name, so it can't be remembered; using its nearest named parent %s.", fallback.id))
-			info = fallback
-		else
-			ns:Print("Can't manage that frame: " .. tostring(info.reason) .. ". Pick another one, or right click to cancel.")
-			return
-		end
+	if not info.ok then -- the scan lists only manageable frames
+		return
 	end
 	Stop()
 	ShowDialog(info)
